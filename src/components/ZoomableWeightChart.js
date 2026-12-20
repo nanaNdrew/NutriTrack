@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { StyleSheet, Text, View, ScrollView, TouchableOpacity, Modal, SafeAreaView } from 'react-native';
+import { getLocalTodayStr, addLocalDaysStr, toLocalDateStr } from '../utils/dateUtils';
 
 const RANGE_OPTIONS = [
   { key: '7d', label: '7D', days: 7 },
@@ -14,11 +15,9 @@ const MAX_ZOOM = 4.0;
 
 function formatShortDate(dateStr) {
   if (!dateStr) return '';
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalTodayStr();
   if (dateStr === today) return 'Today';
-  const y = new Date(`${today}T12:00:00`);
-  y.setDate(y.getDate() - 1);
-  if (dateStr === y.toISOString().split('T')[0]) return 'Yesterday';
+  if (dateStr === addLocalDaysStr(today, -1)) return 'Yesterday';
   const d = new Date(`${dateStr}T12:00:00`);
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
@@ -273,7 +272,7 @@ export default function ZoomableWeightChart({ sortedAsc, goalWeight }) {
     if (!rangeObj?.days) return sortedAsc;
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - rangeObj.days);
-    const cutoffStr = cutoff.toISOString().split('T')[0];
+    const cutoffStr = toLocalDateStr(cutoff);
     const filtered = sortedAsc.filter(item => item.date >= cutoffStr);
     return filtered.length > 0 ? filtered : sortedAsc.slice(-3);
   }, [sortedAsc, chartRange]);

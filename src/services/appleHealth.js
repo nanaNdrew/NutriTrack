@@ -1,4 +1,5 @@
 import { Platform, TurboModuleRegistry } from 'react-native';
+import { toLocalDateStr } from '../utils/dateUtils';
 
 export const HEALTHKIT_READ_TYPES = [
   'HKQuantityTypeIdentifierStepCount',
@@ -36,7 +37,7 @@ function round1(n) {
 }
 
 function toDateStr(dateVal) {
-  return new Date(dateVal).toISOString().split('T')[0];
+  return toLocalDateStr(dateVal);
 }
 
 function hasNativeNitroModules() {
@@ -393,7 +394,6 @@ export function mergeAppleHealthData(appState, dateStr, healthData) {
   const targetDate = dateStr || todayStr;
   const existingDays = { ...(appState?.days || {}) };
   const baseDay = existingDays[targetDate] ||
-    (targetDate === todayStr ? existingDays.today : null) ||
     { water: 0, meals: { breakfast: [], lunch: [], dinner: [], snacks: [] }, exercises: [] };
 
   const clonedDay = JSON.parse(JSON.stringify(baseDay));

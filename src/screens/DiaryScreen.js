@@ -10,7 +10,9 @@ import {
   FlatList,
   ActivityIndicator,
   AppState,
-  SafeAreaView
+  SafeAreaView,
+  KeyboardAvoidingView,
+  Platform
 } from 'react-native';
 import { VERIFIED_FOOD_DB } from '../constants/foodDb';
 import { searchUSDAFoods, DEFAULT_USDA_KEY } from '../services/usdaFoodApi';
@@ -22,6 +24,7 @@ import {
   mergeAppleHealthData
 } from '../services/appleHealth';
 import { estimateBmrKcal } from '../services/deficitAnalysis';
+import { addLocalDaysStr, useLocalTodayStr } from '../utils/dateUtils';
 import PieChart from '../components/PieChart';
 import CalendarPickerModal from '../components/CalendarPickerModal';
 
@@ -45,19 +48,24 @@ const MEAL_META = [
   { key: 'snacks', title: 'Snacks', icon: '🍎', accent: '#10b981' }
 ];
 
-function getTodayStr() {
-  return new Date().toISOString().split('T')[0];
-}
-
 function addDaysStr(dateStr, delta) {
-  const d = new Date(`${dateStr}T12:00:00`);
-  d.setDate(d.getDate() + delta);
-  return d.toISOString().split('T')[0];
+  return addLocalDaysStr(dateStr, delta);
 }
 
 export default function DiaryScreen({ appState, saveState }) {
-  const todayStr = getTodayStr();
+  const todayStr = useLocalTodayStr();
   const [selectedDate, setSelectedDate] = useState(todayStr);
+  const prevTodayRef = useRef(todayStr);
+
+  useEffect(() => {
+    if (todayStr !== prevTodayRef.current) {
+      if (selectedDate === prevTodayRef.current) {
+        setSelectedDate(todayStr);
+        setExpandedMeals({ breakfast: false, lunch: false, dinner: false, snacks: false });
+      }
+      prevTodayRef.current = todayStr;
+    }
+  }, [todayStr, selectedDate]);
 
   const userProfile = appState?.userProfile || {};
   const usdaApiKey = (userProfile.usdaApiKey && userProfile.usdaApiKey !== 'DEMO_KEY')
@@ -129,7 +137,6 @@ export default function DiaryScreen({ appState, saveState }) {
   }, [selectedDate, appState?.days]);
 
   const dayData = appState?.days?.[selectedDate] ||
-    (selectedDate === todayStr ? appState?.days?.today : null) ||
     { water: 0, meals: { breakfast: [], lunch: [], dinner: [], snacks: [] }, exercises: [] };
 
   const yesterdayStr = addDaysStr(selectedDate, -1);
@@ -198,7 +205,6 @@ export default function DiaryScreen({ appState, saveState }) {
   const budget = userProfile?.calorieBudget || 2000;
   const effectiveBudget = budget + burnCal;
   const left = effectiveBudget - totalFoodCal;
-  const calPct = Math.min(100, Math.max(0, Math.round((totalFoodCal / (effectiveBudget || 1)) * 100)));
 
   const ahBasal = Number(dayData.appleHealth?.basalCalories) || 0;
   const bmrEstimate = Number(userProfile?.bmr) || estimateBmrKcal({
@@ -490,11 +496,6 @@ export default function DiaryScreen({ appState, saveState }) {
               <Text style={styles.eqChipSep}>•</Text>
               <Text style={[styles.eqChipText, { color: '#38bdf8' }]}>Burn +{burnCal}</Text>
             </View>
-          </View>
-
-          <View style={[styles.calRing, left < 0 && { borderColor: '#f87171', backgroundColor: 'rgba(248, 113, 113, 0.14)' }]}>
-            <Text style={styles.calRingPct}>{calPct}%</Text>
-            <Text style={styles.calRingLabel}>of goal</Text>
           </View>
         </View>
 
@@ -939,6 +940,7 @@ export default function DiaryScreen({ appState, saveState }) {
               <FlatList
                 data={displayList}
                 keyExtractor={(item, idx) => item.id || String(idx)}
+                keyboardShouldPersistTaps="handled"
                 ListEmptyComponent={
                   <View style={{ alignItems: 'center', paddingVertical: 30 }}>
                     <Text style={{ fontSize: 15, fontWeight: '700', color: '#64748b' }}>No foods found</Text>
@@ -968,7 +970,11 @@ export default function DiaryScreen({ appState, saveState }) {
               />
             </>
           ) : (
-            <ScrollView style={{ flex: 1, paddingTop: 10 }}>
+            <KeyboardAvoidingView
+              style={{ flex: 1 }}
+              behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            >
+            <ScrollView style={{ flex: 1, paddingTop: 10 }} keyboardShouldPersistTaps="handled">
               <Text style={styles.inputLabel}>Food Name</Text>
               <TextInput
                 style={styles.modalInput}
@@ -1027,17 +1033,21 @@ export default function DiaryScreen({ appState, saveState }) {
                 onChangeText={setCustomServing}
               />
 
-              <TouchableOpacity style={[styles.btn, { marginTop: 20 }]} onPress={handleAddCustomFood}>
+              <TouchableOpacity style={[styles.btn, { marginTop: 20, marginBottom: 24 }]} onPress={handleAddCustomFood}>
                 <Text style={styles.btnText}>Add to {activeMeal.toUpperCase()}</Text>
               </TouchableOpacity>
             </ScrollView>
+            </KeyboardAvoidingView>
           )}
         </SafeAreaView>
       </Modal>
 
       {/* Exercise Logger Modal */}
       <Modal visible={exerciseModalVisible} animationType="slide" transparent={true}>
-        <View style={styles.exModalOverlay}>
+        <KeyboardAvoidingView
+          style={styles.exModalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
           <View style={styles.exModalContent}>
             <Text style={styles.modalTitle}>Log Exercise</Text>
             <Text style={styles.inputLabel}>Exercise Name</Text>
@@ -1084,7 +1094,7 @@ export default function DiaryScreen({ appState, saveState }) {
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       <CalendarPickerModal
@@ -1136,18 +1146,6 @@ const styles = StyleSheet.create({
   equationChipRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' },
   eqChipText: { fontSize: 11, fontWeight: '700', color: '#cbd5e1' },
   eqChipSep: { fontSize: 11, color: '#475569' },
-  calRing: {
-    width: 82,
-    height: 82,
-    borderRadius: 41,
-    backgroundColor: 'rgba(16, 185, 129, 0.14)',
-    borderWidth: 3,
-    borderColor: '#10b981',
-    justifyContent: 'center',
-    alignItems: 'center'
-  },
-  calRingPct: { fontSize: 20, fontWeight: '800', color: '#ffffff' },
-  calRingLabel: { fontSize: 10, fontWeight: '700', color: '#6ee7b7' },
   goalStatusStrip: { marginTop: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   goalStatusBadge: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10 },
   goalStatusBadgeText: { fontSize: 11, fontWeight: '800' },

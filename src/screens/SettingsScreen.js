@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { StyleSheet, Text, View, ScrollView, TextInput, TouchableOpacity, Switch } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, TextInput, TouchableOpacity, Switch, KeyboardAvoidingView, Platform } from 'react-native';
+import { useHeaderHeight } from '@react-navigation/elements';
 import { DEFAULT_USDA_KEY } from '../services/usdaFoodApi';
+import { getLocalTodayStr } from '../utils/dateUtils';
 import { detectAIProvider, getAIProviderLabel } from '../services/aiCoach';
 import {
   getAppleHealthAvailability,
@@ -51,6 +53,7 @@ export default function SettingsScreen({ appState, saveState }) {
   const [fiberTarget, setFiberTarget] = useState(String(userProfile.fiberTarget || 28));
   const [sodiumLimit, setSodiumLimit] = useState(String(userProfile.sodiumLimit || 2300));
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const headerHeight = useHeaderHeight();
 
   const healthAvailability = getAppleHealthAvailability();
   const isHealthConnected = Boolean(userProfile.appleHealth?.connected);
@@ -72,7 +75,7 @@ export default function SettingsScreen({ appState, saveState }) {
         }
       }
 
-      const todayStr = new Date().toISOString().split('T')[0];
+      const todayStr = getLocalTodayStr();
       const healthData = await syncFromAppleHealth(todayStr);
       if (healthData) {
         saveState(mergeAppleHealthData(appState, todayStr, healthData));
@@ -187,7 +190,12 @@ export default function SettingsScreen({ appState, saveState }) {
   };
 
   return (
-    <ScrollView style={styles.container}>
+    <KeyboardAvoidingView
+      style={{ flex: 1 }}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? headerHeight : 0}
+    >
+    <ScrollView style={styles.container} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive">
       {savedSuccess && (
         <View style={styles.successBanner}>
           <Text style={styles.successText}>✓ Settings saved successfully!</Text>
@@ -496,6 +504,7 @@ export default function SettingsScreen({ appState, saveState }) {
 
       <View style={{ height: 40 }} />
     </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 

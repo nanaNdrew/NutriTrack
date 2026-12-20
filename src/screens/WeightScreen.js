@@ -1,20 +1,22 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { StyleSheet, Text, View, ScrollView, TextInput, TouchableOpacity, Modal, ActivityIndicator, SafeAreaView } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, TextInput, TouchableOpacity, Modal, ActivityIndicator, SafeAreaView, KeyboardAvoidingView, Platform } from 'react-native';
+import { useHeaderHeight } from '@react-navigation/elements';
 import { connectAppleHealth, syncFromAppleHealth, syncWeightToAppleHealth, mergeAppleHealthData } from '../services/appleHealth';
+import { computeDeficitAnalysis } from '../services/deficitAnalysis';
 import { fetchAICoachReply } from '../services/aiCoach';
+import { getLocalTodayStr, toLocalDateStr, addLocalDaysStr } from '../utils/dateUtils';
 import ZoomableWeightChart from '../components/ZoomableWeightChart';
 
 function getTodayStr() {
-  return new Date().toISOString().split('T')[0];
+  return getLocalTodayStr();
 }
 
 function formatShortDate(dateStr) {
   if (!dateStr) return '';
   const today = getTodayStr();
   if (dateStr === today) return 'Today';
-  const y = new Date(`${today}T12:00:00`);
-  y.setDate(y.getDate() - 1);
-  if (dateStr === y.toISOString().split('T')[0]) return 'Yesterday';
+  if (dateStr === addLocalDaysStr(today, -1)) return 'Yesterday';
+  void toLocalDateStr;
   const d = new Date(`${dateStr}T12:00:00`);
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
@@ -40,6 +42,7 @@ export default function WeightScreen({ appState, saveState }) {
   const [insightsOpen, setInsightsOpen] = useState(false);
   const [aiInsightText, setAiInsightText] = useState('');
   const [loadingAiInsight, setLoadingAiInsight] = useState(false);
+  const headerHeight = useHeaderHeight();
 
   const isHealthConnected = Boolean(userProfile.appleHealth?.connected);
   const latestStateRef = useRef(appState);
@@ -72,6 +75,12 @@ export default function WeightScreen({ appState, saveState }) {
   }, [userProfile.weightHistory]);
 
   const sortedAsc = useMemo(() => [...sortedDesc].reverse(), [sortedDesc]);
+
+  const deficitSummary = useMemo(() => computeDeficitAnalysis({
+    appState,
+    todayStr: getTodayStr(),
+    windowDays: 30
+  }), [appState]);
 
   const totalSpan = goalWeight - startWeight;
   const isGainGoal = totalSpan > 0;
@@ -337,7 +346,12 @@ User Weight Profile:
   const isTrendGood = isGainGoal ? totalChange >= 0 : totalChange <= 0;
 
   return (
-    <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
+    <KeyboardAvoidingView
+      style={{ flex: 1 }}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? headerHeight : 0}
+    >
+    <ScrollView style={styles.container} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
       {!!statusBanner && (
         <View style={styles.toastBanner}>
           <Text style={styles.toastText}>{statusBanner}</Text>
@@ -440,6 +454,58 @@ User Weight Profile:
 
       {/* Zoomable Interactive Trend Chart */}
       <ZoomableWeightChart sortedAsc={sortedAsc} goalWeight={goalWeight} />
+
+      {/* Estimated vs. Actual Weight Loss (Weigh-Ins vs Calorie Deficit) */}
+      <View style={styles.card}>
+        <View style={styles.cardHeaderRow}>
+          <Text style={styles.cardTitle}>⚖️ Estimated vs. Actual Weight Loss</Text>
+          {deficitSummary.actualStartDate && (
+            <Text style={{ fontSize: 11, fontWeight: '700', color: '#64748b' }}>
+              {deficitSummary.actualSpanDays}d weigh-in span
+            </Text>
+          )}
+        </View>
+
+        <View style={styles.wlCompareRow}>
+          <View style={styles.wlBoxEst}>
+            <Text style={styles.wlBoxLabel}>ESTIMATED LOSS</Text>
+            <Text style={[styles.wlBoxVal, { color: '#059669' }]}>
+              {deficitSummary.spanEstimatedLossLbs !== null
+                ? `${deficitSummary.spanEstimatedLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitSummary.spanEstimatedLossLbs)} lbs`
+                : `${deficitSummary.projectedFatLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitSummary.projectedFatLossLbs)} lbs`}
+            </Text>
+            <Text style={styles.wlBoxSub}>
+              {deficitSummary.spanEstimatedLossLbs !== null
+                ? `Calorie deficit (${deficitSummary.actualStartDate}→${deficitSummary.actualEndDate})`
+                : `From 30D food logs`}
+            </Text>
+          </View>
+
+          <View style={styles.wlBoxAct}>
+            <Text style={styles.wlBoxLabel}>ACTUAL (WEIGH-INS)</Text>
+            <Text style={[styles.wlBoxVal, { color: '#0284c7' }]}>
+              {deficitSummary.actualWeightLossLbs === null
+                ? `${deficitSummary.overallActualLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitSummary.overallActualLossLbs)} lbs`
+                : `${deficitSummary.actualWeightLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitSummary.actualWeightLossLbs)} lbs`}
+            </Text>
+            <Text style={styles.wlBoxSub}>
+              {deficitSummary.actualStartWeight !== null
+                ? `${deficitSummary.actualStartWeight} → ${deficitSummary.actualEndWeight} lbs`
+                : `${startWeight} → ${currentWeight} lbs`}
+            </Text>
+          </View>
+        </View>
+
+        {deficitSummary.weightLossVarianceLbs !== null && (
+          <Text style={styles.wlVarianceNote}>
+            {Math.abs(deficitSummary.weightLossVarianceLbs) <= 0.4
+              ? `Spot-on alignment: scale matches your logged calorie deficit within ${Math.abs(deficitSummary.weightLossVarianceLbs)} lbs.`
+              : (deficitSummary.weightLossVarianceLbs > 0
+                ? `Scale shows ${deficitSummary.weightLossVarianceLbs} lbs MORE loss than food logs alone predict.`
+                : `Scale trails calorie-deficit prediction by ${Math.abs(deficitSummary.weightLossVarianceLbs)} lbs (water retention or higher intake).`)}
+          </Text>
+        )}
+      </View>
 
       {/* Quick Stepper Weigh-In Card */}
       <View style={styles.card}>
@@ -688,6 +754,7 @@ User Weight Profile:
 
       <View style={{ height: 40 }} />
     </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -869,5 +936,26 @@ const styles = StyleSheet.create({
   insightStatVal: { fontSize: 16, fontWeight: '800', color: '#0f172a', marginTop: 4 },
   insightBody: { fontSize: 13, color: '#334155', lineHeight: 20, marginTop: 6 },
   aiGenerateBtn: { backgroundColor: '#059669', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10 },
-  aiGenerateText: { color: '#ffffff', fontSize: 12, fontWeight: '800' }
+  aiGenerateText: { color: '#ffffff', fontSize: 12, fontWeight: '800' },
+  wlCompareRow: { flexDirection: 'row', gap: 10, marginTop: 10 },
+  wlBoxEst: {
+    flex: 1,
+    backgroundColor: '#ecfdf5',
+    borderWidth: 1,
+    borderColor: '#a7f3d0',
+    borderRadius: 12,
+    padding: 12
+  },
+  wlBoxAct: {
+    flex: 1,
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+    borderRadius: 12,
+    padding: 12
+  },
+  wlBoxLabel: { fontSize: 9, fontWeight: '800', color: '#64748b', letterSpacing: 0.5 },
+  wlBoxVal: { fontSize: 20, fontWeight: '800', marginTop: 3 },
+  wlBoxSub: { fontSize: 10, fontWeight: '600', color: '#475569', marginTop: 2 },
+  wlVarianceNote: { fontSize: 11, color: '#475569', marginTop: 8, lineHeight: 16 }
 });

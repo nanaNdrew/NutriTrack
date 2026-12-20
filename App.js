@@ -39,29 +39,53 @@ const DEFAULT_STATE = {
       { id: 'w4', date: '2026-11-10', weight: 174.5 }
     ]
   },
-  days: {
-    'today': {
-      water: 1750,
-      meals: {
-        breakfast: [
-          { id: 'f1', name: 'Rolled Oats', calories: 150, carbs: 27, protein: 5, fat: 2.5, fiber: 4, sodium: 2, serving: '1/2 cup (40g)' },
-          { id: 'f2', name: 'Whey Protein', calories: 120, carbs: 3, protein: 24, fat: 1.5, fiber: 0, sodium: 50, serving: '1 scoop (30g)' }
-        ],
-        lunch: [
-          { id: 'f3', name: 'Grilled Chicken Breast', calories: 280, carbs: 0, protein: 52, fat: 6, fiber: 0, sodium: 120, serving: '6 oz (170g)' },
-          { id: 'f4', name: 'Brown Rice', calories: 218, carbs: 45.8, protein: 4.5, fat: 1.6, fiber: 3.5, sodium: 10, serving: '1 cup (195g)' }
-        ],
-        dinner: [],
-        snacks: [
-          { id: 'f5', name: 'Greek Yogurt', calories: 130, carbs: 7, protein: 22, fat: 0, fiber: 0, sodium: 60, serving: '1 cup (227g)' }
-        ]
-      },
-      exercises: [
-        { id: 'e1', name: 'Morning Walk', duration: 30, calories: 140 }
-      ]
+  days: {},
+  coachMessages: null,
+  savedCoachChats: []
+};
+
+const DEMO_FOOD_IDS = new Set(['f1', 'f2', 'f3', 'f4', 'f5']);
+const DEMO_EXERCISE_IDS = new Set(['e1']);
+
+function stripDemoSeededEntries(daysObj) {
+  if (!daysObj || typeof daysObj !== 'object') return { cleaned: {}, changed: false };
+  let changed = false;
+  const cleaned = { ...daysObj };
+  if ('today' in cleaned) {
+    delete cleaned.today;
+    changed = true;
+  }
+  for (const [dateKey, day] of Object.entries(cleaned)) {
+    if (!day || typeof day !== 'object') continue;
+    let dayChanged = false;
+    const nextMeals = { ...(day.meals || {}) };
+    for (const mealKey of ['breakfast', 'lunch', 'dinner', 'snacks']) {
+      const list = nextMeals[mealKey];
+      if (Array.isArray(list) && list.some(item => DEMO_FOOD_IDS.has(item?.id))) {
+        nextMeals[mealKey] = list.filter(item => !DEMO_FOOD_IDS.has(item?.id));
+        dayChanged = true;
+      }
+    }
+    let nextEx = day.exercises;
+    if (Array.isArray(nextEx) && nextEx.some(ex => DEMO_EXERCISE_IDS.has(ex?.id))) {
+      nextEx = nextEx.filter(ex => !DEMO_EXERCISE_IDS.has(ex?.id));
+      dayChanged = true;
+    }
+    if (dayChanged) {
+      cleaned[dateKey] = {
+        ...day,
+        meals: nextMeals,
+        exercises: nextEx || [],
+        // Clear seeded demo water (1750) if no Apple Health water or food remains
+        water: (day.appleHealth?.waterMl || 0) > 0
+          ? day.water
+          : (day.water === 1750 && Object.values(nextMeals).every(a => (a || []).length === 0) ? 0 : day.water)
+      };
+      changed = true;
     }
   }
-};
+  return { cleaned, changed };
+}
 
 const INITIAL_STATE = mergeMyNetDiaryImport(DEFAULT_STATE);
 
@@ -110,14 +134,18 @@ export default function App() {
               weightHistory: parsed.userProfile?.weightHistory || DEFAULT_STATE.userProfile.weightHistory
             },
             days: {
-              ...DEFAULT_STATE.days,
               ...(parsed.days || {})
             }
           };
 
+          const { cleaned: cleanedDays, changed: cleanedDemo } = stripDemoSeededEntries(hydrated.days);
+          if (cleanedDemo) {
+            hydrated.days = cleanedDays;
+          }
+
           const finalState = mergeMyNetDiaryImport(hydrated);
           setAppState(finalState);
-          if (!isValidAiKey || finalState !== hydrated) {
+          if (!isValidAiKey || cleanedDemo || finalState !== hydrated) {
             await AsyncStorage.setItem('nutritrack_mobile_state', JSON.stringify(finalState));
           }
         }
@@ -156,7 +184,7 @@ export default function App() {
         />
         <Tab.Screen
           name="AI Coach"
-          children={() => <CoachScreen appState={appState} />}
+          children={() => <CoachScreen appState={appState} saveState={saveState} />}
           options={{ tabBarLabel: 'AI Coach', tabBarIcon: () => <Text style={{ fontSize: 18 }}>🤖</Text> }}
         />
         <Tab.Screen

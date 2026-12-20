@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { StyleSheet, Text, View, ScrollView, TouchableOpacity, Modal, SafeAreaView, ActivityIndicator, TextInput } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, TouchableOpacity, Modal, SafeAreaView, ActivityIndicator, TextInput, KeyboardAvoidingView, Platform } from 'react-native';
 import { connectAppleHealth, syncFromAppleHealth, mergeAppleHealthData } from '../services/appleHealth';
 import { computeBiologicalAge } from '../services/bioAge';
 import { computeDeficitAnalysis } from '../services/deficitAnalysis';
+import { computeDietQuality } from '../services/dietQuality';
+import { toLocalDateStr, useLocalTodayStr } from '../utils/dateUtils';
 import { fetchAICoachReply } from '../services/aiCoach';
 
 const STEP_GOAL_PRESETS = [8000, 10000, 12000];
@@ -20,15 +22,15 @@ function buildFallbackWeek(todayStr, todaySteps) {
   for (let i = 6; i >= 0; i--) {
     const d = new Date(anchor);
     d.setDate(d.getDate() - i);
-    const key = d.toISOString().split('T')[0];
+    const key = toLocalDateStr(d);
     list.push({ date: key, steps: i === 0 ? todaySteps : 0 });
   }
   return list;
 }
 
 export default function AnalyticsScreen({ appState, saveState }) {
-  const todayStr = new Date().toISOString().split('T')[0];
-  const today = appState?.days?.[todayStr] || appState?.days?.['today'] || { meals: {}, exercises: [] };
+  const todayStr = useLocalTodayStr();
+  const today = appState?.days?.[todayStr] || { meals: {}, exercises: [] };
   const userProfile = appState?.userProfile || {};
 
   const isHealthConnected = Boolean(userProfile.appleHealth?.connected);
@@ -44,6 +46,10 @@ export default function AnalyticsScreen({ appState, saveState }) {
   const [tdeeInput, setTdeeInput] = useState(userProfile.maintenanceTdee ? String(userProfile.maintenanceTdee) : '');
   const [aiDeficitPlan, setAiDeficitPlan] = useState('');
   const [loadingDeficitAi, setLoadingDeficitAi] = useState(false);
+  const [dietMode, setDietMode] = useState('today');
+  const [dietModalOpen, setDietModalOpen] = useState(false);
+  const [aiDietPlan, setAiDietPlan] = useState('');
+  const [loadingDietAi, setLoadingDietAi] = useState(false);
   const latestStateRef = useRef(appState);
   latestStateRef.current = appState;
 
@@ -117,35 +123,11 @@ export default function AnalyticsScreen({ appState, saveState }) {
   const sodiumLimit = userProfile.sodiumLimit || 2300;
   const proteinTargetGrams = Math.round((calorieBudget * ((userProfile.macroRatios?.protein || 30) / 100)) / 4);
 
-  // Dynamic Diet Score Calculation (0-100)
-  const calRatio = totalCalories > 0 ? totalCalories / calorieBudget : 0;
-  let calorieScore = 0;
-  if (calRatio >= 0.85 && calRatio <= 1.05) calorieScore = 35;
-  else if (calRatio > 0.7 && calRatio <= 1.15) calorieScore = 28;
-  else if (calRatio > 0.5) calorieScore = 20;
-  else calorieScore = 10;
-
-  const proteinRatio = proteinTargetGrams > 0 ? Math.min(1, totalProtein / proteinTargetGrams) : 0;
-  const proteinScore = Math.round(proteinRatio * 25);
-
-  const fiberRatio = Math.min(1, totalFiber / fiberTarget);
-  const fiberScore = Math.round(fiberRatio * 20);
-
-  let sodiumScore = 20;
-  if (totalSodium > sodiumLimit * 1.3) sodiumScore = 5;
-  else if (totalSodium > sodiumLimit) sodiumScore = 12;
-  else if (totalSodium > 0) sodiumScore = 20;
-
-  const totalScore = Math.min(100, Math.max(0, calorieScore + proteinScore + fiberScore + sodiumScore));
-
-  let grade = 'A';
-  let badgeColor = '#10b981';
-  if (totalScore >= 93) { grade = 'GRADE A+'; badgeColor = '#059669'; }
-  else if (totalScore >= 85) { grade = 'GRADE A'; badgeColor = '#10b981'; }
-  else if (totalScore >= 78) { grade = 'GRADE B+'; badgeColor = '#0284c7'; }
-  else if (totalScore >= 70) { grade = 'GRADE B'; badgeColor = '#3b82f6'; }
-  else if (totalScore >= 60) { grade = 'GRADE C'; badgeColor = '#d97706'; }
-  else { grade = 'GRADE D'; badgeColor = '#dc2626'; }
+  const dietQuality = useMemo(() => computeDietQuality({ appState, todayStr }), [appState, todayStr]);
+  const activeDiet = dietMode === '7d' ? dietQuality.weekly : dietQuality.today;
+  const totalScore = dietQuality.today.hasData
+    ? dietQuality.today.score
+    : (dietQuality.weekly.score ?? 70);
 
   const fiberPct = Math.min(100, Math.round((totalFiber / fiberTarget) * 100));
   const sodiumPct = Math.min(100, Math.round((totalSodium / sodiumLimit) * 100));
@@ -320,6 +302,32 @@ ${factorLines}`;
     }
   };
 
+  const handleGenerateDietAiPlan = async () => {
+    if (loadingDietAi) return;
+    setLoadingDietAi(true);
+    try {
+      const targetView = activeDiet.hasData ? activeDiet : dietQuality.weekly;
+      const pillarSummary = (targetView.pillars || [])
+        .map(p => `- ${p.label}: ${p.score}/${p.maxScore} pts (${p.detail})`)
+        .join('\n');
+      const context = `You are Dr. Nutri, a registered clinical dietitian.
+Diet Quality Evaluation (${dietMode === '7d' || !activeDiet.hasData ? '7-Day Average' : 'Today'}):
+- Score: ${targetView.score ?? 'N/A'}/100 (${targetView.grade})
+${pillarSummary || 'No meals logged yet'}`;
+      const reply = await fetchAICoachReply({
+        aiConfig: userProfile.aiConfig,
+        systemContext: context,
+        messages: [],
+        query: 'Give me 3 concrete food swaps or additions to boost my lowest diet quality pillars toward Grade A+.'
+      });
+      setAiDietPlan(reply || (targetView.topBoosters || []).join('\n'));
+    } catch (err) {
+      setAiDietPlan(`Focus on high-fiber sides, lean protein servings, and keeping sodium below ${sodiumLimit} mg. (${err.message})`);
+    } finally {
+      setLoadingDietAi(false);
+    }
+  };
+
   return (
     <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
       {/* Biological Age Card */}
@@ -425,29 +433,33 @@ ${factorLines}`;
           </View>
           <View style={styles.activityDivider} />
           <View style={styles.deficitKpiCell}>
-            <Text style={styles.deficitKpiLabel}>{deficitWindow}D EST. FAT LOSS</Text>
+            <Text style={styles.deficitKpiLabel}>EST. WEIGHT LOSS</Text>
             <Text style={[styles.deficitKpiVal, { color: '#6ee7b7' }]}>
               {deficitAnalysis.projectedFatLossLbs >= 0
-                ? `${deficitAnalysis.projectedFatLossLbs} lbs`
+                ? `-${deficitAnalysis.projectedFatLossLbs} lbs`
                 : `+${Math.abs(deficitAnalysis.projectedFatLossLbs)} lbs`}
             </Text>
           </View>
           <View style={styles.activityDivider} />
           <View style={styles.deficitKpiCell}>
-            <Text style={styles.deficitKpiLabel}>CONSISTENCY</Text>
-            <Text style={styles.deficitKpiVal}>
-              {deficitAnalysis.deficitConsistencyPct}% ({deficitAnalysis.deficitDaysCount}/{deficitAnalysis.loggedDaysCount})
+            <Text style={styles.deficitKpiLabel}>ACTUAL (WEIGH-INS)</Text>
+            <Text style={[styles.deficitKpiVal, { color: (deficitAnalysis.actualWeightLossLbs ?? 0) >= 0 ? '#38bdf8' : '#fca5a5' }]}>
+              {deficitAnalysis.actualWeightLossLbs === null
+                ? 'Need 2+'
+                : `${deficitAnalysis.actualWeightLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitAnalysis.actualWeightLossLbs)} lbs`}
             </Text>
           </View>
         </View>
 
         <View style={styles.deficitSubBanner}>
           <Text style={styles.deficitSubText}>
-            Avg In <Text style={{ color: '#fff', fontWeight: '800' }}>{deficitAnalysis.avgIntake}</Text> • Avg Burn{' '}
-            <Text style={{ color: '#fff', fontWeight: '800' }}>{deficitAnalysis.avgBurn}</Text> kcal • Pace{' '}
+            Consistency <Text style={{ color: '#fff', fontWeight: '800' }}>{deficitAnalysis.deficitConsistencyPct}%</Text> ({deficitAnalysis.deficitDaysCount}/{deficitAnalysis.loggedDaysCount} days) • Pace{' '}
             <Text style={{ color: '#38bdf8', fontWeight: '800' }}>
               {deficitAnalysis.projectedWeeklyLossLbs >= 0 ? '-' : '+'}{Math.abs(deficitAnalysis.projectedWeeklyLossLbs)} lb/wk
             </Text>
+            {deficitAnalysis.actualStartWeight !== null && (
+              <Text> • Weigh-ins {deficitAnalysis.actualStartWeight}→{deficitAnalysis.actualEndWeight} lbs</Text>
+            )}
           </Text>
         </View>
 
@@ -534,16 +546,78 @@ ${factorLines}`;
         </View>
       </View>
 
-      {/* Diet Score Card */}
-      <View style={styles.scoreCard}>
-        <View style={[styles.badge, { backgroundColor: badgeColor }]}>
-          <Text style={styles.badgeScore}>{totalScore}</Text>
-          <Text style={styles.badgeGrade}>{grade}</Text>
+      {/* Upgraded Diet Quality Score Card */}
+      <View style={styles.dietCard}>
+        <View style={styles.cardHeaderRow}>
+          <View>
+            <Text style={styles.bioEyebrow}>DIET QUALITY SCORE</Text>
+            <Text style={styles.dietTitle}>
+              {activeDiet.hasData ? activeDiet.summary : 'No meals logged today yet'}
+            </Text>
+          </View>
+          <View style={styles.dietModeRow}>
+            <TouchableOpacity
+              style={[styles.dietModeChip, dietMode === 'today' && styles.dietModeChipActive]}
+              onPress={() => setDietMode('today')}
+            >
+              <Text style={[styles.dietModeText, dietMode === 'today' && styles.dietModeTextActive]}>Today</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.dietModeChip, dietMode === '7d' && styles.dietModeChipActive]}
+              onPress={() => setDietMode('7d')}
+            >
+              <Text style={[styles.dietModeText, dietMode === '7d' && styles.dietModeTextActive]}>7D Avg</Text>
+            </TouchableOpacity>
+          </View>
         </View>
-        <Text style={styles.title}>Diet Quality Score</Text>
-        <Text style={styles.sub}>
-          Evaluated dynamically from logged food: fiber density, sodium limits, and protein adequacy.
-        </Text>
+
+        <View style={styles.dietHeroRow}>
+          <View style={[styles.badge, { backgroundColor: activeDiet.badgeColor, marginBottom: 0 }]}>
+            <Text style={styles.badgeScore}>{activeDiet.hasData ? activeDiet.score : '—'}</Text>
+            <Text style={styles.badgeGrade}>{activeDiet.grade}</Text>
+          </View>
+
+          {activeDiet.hasData ? (
+            <View style={{ flex: 1, gap: 6 }}>
+              {activeDiet.pillars.map(p => (
+                <View key={p.key} style={styles.dietMiniPillarRow}>
+                  <Text style={styles.dietMiniPillarLabel}>{p.label}</Text>
+                  <View style={styles.dietMiniBarBg}>
+                    <View
+                      style={[
+                        styles.dietMiniBarFill,
+                        {
+                          width: `${p.pct}%`,
+                          backgroundColor: p.pct >= 80 ? '#10b981' : (p.pct >= 55 ? '#0284c7' : '#f59e0b')
+                        }
+                      ]}
+                    />
+                  </View>
+                  <Text style={styles.dietMiniPillarPts}>{p.score}/{p.maxScore}</Text>
+                </View>
+              ))}
+            </View>
+          ) : (
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 12, color: '#64748b', lineHeight: 18 }}>
+                Log meals in Diary to score today, or inspect your 7-day average score
+                {dietQuality.weekly.hasData ? ` (${dietQuality.weekly.score}/100, ${dietQuality.weekly.grade})` : ''}.
+              </Text>
+              {dietQuality.weekly.hasData && (
+                <TouchableOpacity
+                  style={[styles.bioAiBtn, { alignSelf: 'flex-start', marginTop: 8 }]}
+                  onPress={() => setDietMode('7d')}
+                >
+                  <Text style={styles.bioAiBtnText}>View 7D Avg ({dietQuality.weekly.score}/100)</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
+        </View>
+
+        <TouchableOpacity style={styles.dietModalBtn} onPress={() => setDietModalOpen(true)}>
+          <Text style={styles.dietModalBtnText}>🥗 View 5-Pillar Diet Breakdown & Score Boosters →</Text>
+        </TouchableOpacity>
       </View>
 
       {/* Steps Analytics Card */}
@@ -803,7 +877,11 @@ ${factorLines}`;
       {/* Calorie Deficit Deep-Dive Modal */}
       <Modal visible={deficitModalOpen} animationType="slide" onRequestClose={() => setDeficitModalOpen(false)}>
         <SafeAreaView style={styles.bioModalSafe}>
-          <ScrollView style={{ flex: 1, padding: 16 }}>
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
+          <ScrollView style={{ flex: 1, padding: 16 }} keyboardShouldPersistTaps="handled">
             <View style={styles.bioModalHeader}>
               <View>
                 <Text style={styles.bioModalTitle}>Calorie Deficit Breakdown</Text>
@@ -850,7 +928,47 @@ ${factorLines}`;
             </View>
 
             <View style={styles.card}>
-              <Text style={styles.kpiTitle}>Scale Reality Check & Goal Projection</Text>
+              <Text style={styles.kpiTitle}>Estimated vs. Actual Weight Loss (Weigh-Ins)</Text>
+              <View style={styles.wlCompareRow}>
+                <View style={styles.wlCompareBox}>
+                  <Text style={styles.wlCompareEyebrow}>ESTIMATED LOSS</Text>
+                  <Text style={[styles.wlCompareVal, { color: '#059669' }]}>
+                    {deficitAnalysis.spanEstimatedLossLbs !== null
+                      ? `${deficitAnalysis.spanEstimatedLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitAnalysis.spanEstimatedLossLbs)} lbs`
+                      : `${deficitAnalysis.projectedFatLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitAnalysis.projectedFatLossLbs)} lbs`}
+                  </Text>
+                  <Text style={styles.wlCompareSub}>
+                    {deficitAnalysis.spanEstimatedLossLbs !== null
+                      ? `From calorie deficit (${deficitAnalysis.actualStartDate}→${deficitAnalysis.actualEndDate})`
+                      : `From ${deficitWindow}D calorie deficit`}
+                  </Text>
+                </View>
+
+                <View style={[styles.wlCompareBox, { backgroundColor: '#eff6ff', borderColor: '#bfdbfe' }]}>
+                  <Text style={styles.wlCompareEyebrow}>ACTUAL (WEIGH-INS)</Text>
+                  <Text style={[styles.wlCompareVal, { color: '#0284c7' }]}>
+                    {deficitAnalysis.actualWeightLossLbs === null
+                      ? '--'
+                      : `${deficitAnalysis.actualWeightLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitAnalysis.actualWeightLossLbs)} lbs`}
+                  </Text>
+                  <Text style={styles.wlCompareSub}>
+                    {deficitAnalysis.actualStartWeight !== null
+                      ? `${deficitAnalysis.actualStartWeight} → ${deficitAnalysis.actualEndWeight} lbs (${deficitAnalysis.actualSpanDays}d)`
+                      : 'Need 2+ weigh-ins'}
+                  </Text>
+                </View>
+              </View>
+
+              {deficitAnalysis.weightLossVarianceLbs !== null && (
+                <Text style={[styles.kpiDesc, { marginTop: 10 }]}>
+                  {Math.abs(deficitAnalysis.weightLossVarianceLbs) <= 0.4
+                    ? `Scale matches calorie math closely (within ${Math.abs(deficitAnalysis.weightLossVarianceLbs)} lbs).`
+                    : (deficitAnalysis.weightLossVarianceLbs > 0
+                      ? `Lost ${deficitAnalysis.weightLossVarianceLbs} lbs faster than calorie math predicted (higher NEAT/TDEE or water drop).`
+                      : `Scale shows ${Math.abs(deficitAnalysis.weightLossVarianceLbs)} lbs slower loss than calorie math predicted (often water retention or under-logged bites).`)}
+                </Text>
+              )}
+
               <View style={styles.macroSplitRow}>
                 <View style={styles.macroCol}>
                   <Text style={styles.macroColVal}>
@@ -968,6 +1086,125 @@ ${factorLines}`;
               ) : (
                 <Text style={{ fontSize: 12, color: '#94a3b8', marginTop: 6, fontStyle: 'italic' }}>
                   Tap "✨ Audit Deficit" for AI guidance on your pace, protein retention, and weekend consistency.
+                </Text>
+              )}
+            </View>
+
+            <View style={{ height: 30 }} />
+          </ScrollView>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
+      </Modal>
+
+      {/* Diet Quality Breakdown Modal */}
+      <Modal visible={dietModalOpen} animationType="slide" onRequestClose={() => setDietModalOpen(false)}>
+        <SafeAreaView style={styles.bioModalSafe}>
+          <ScrollView style={{ flex: 1, padding: 16 }}>
+            <View style={styles.bioModalHeader}>
+              <View>
+                <Text style={styles.bioModalTitle}>Diet Quality Breakdown</Text>
+                <Text style={styles.bioModalSub}>
+                  {dietMode === '7d' ? `7-Day Avg (${dietQuality.weekly.loggedDaysCount} logged days)` : 'Today'} •{' '}
+                  {activeDiet.hasData ? `${activeDiet.score}/100 (${activeDiet.grade})` : 'No meals logged yet'}
+                </Text>
+              </View>
+              <TouchableOpacity style={styles.bioModalClose} onPress={() => setDietModalOpen(false)}>
+                <Text style={styles.bioModalCloseText}>✕ Close</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.card}>
+              <View style={styles.cardHeaderRow}>
+                <Text style={styles.kpiTitle}>5 Nutrition Pillars</Text>
+                <View style={styles.dietModeRow}>
+                  <TouchableOpacity
+                    style={[styles.dietModeChip, dietMode === 'today' && styles.dietModeChipActive]}
+                    onPress={() => setDietMode('today')}
+                  >
+                    <Text style={[styles.dietModeText, dietMode === 'today' && styles.dietModeTextActive]}>Today</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.dietModeChip, dietMode === '7d' && styles.dietModeChipActive]}
+                    onPress={() => setDietMode('7d')}
+                  >
+                    <Text style={[styles.dietModeText, dietMode === '7d' && styles.dietModeTextActive]}>7D Avg</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              {activeDiet.hasData ? (
+                activeDiet.pillars.map((p, idx) => (
+                  <View key={p.key} style={[styles.bioFactorRow, idx === activeDiet.pillars.length - 1 && { borderBottomWidth: 0 }]}>
+                    <View style={{ flex: 1, paddingRight: 10 }}>
+                      <Text style={styles.bioFactorName}>{p.label} • {p.status}</Text>
+                      <Text style={styles.bioFactorDetail}>{p.detail}</Text>
+                      <View style={[styles.progressBarBg, { marginVertical: 5 }]}>
+                        <View
+                          style={[
+                            styles.progressBarFill,
+                            {
+                              width: `${p.pct}%`,
+                              backgroundColor: p.pct >= 80 ? '#10b981' : (p.pct >= 55 ? '#0284c7' : '#f59e0b')
+                            }
+                          ]}
+                        />
+                      </View>
+                    </View>
+                    <View style={[styles.bioFactorBadge, { backgroundColor: p.pct >= 80 ? '#ecfdf5' : '#fffbeb' }]}>
+                      <Text style={[styles.bioFactorDelta, { color: p.pct >= 80 ? '#059669' : '#b45309' }]}>
+                        {p.score}/{p.maxScore}
+                      </Text>
+                    </View>
+                  </View>
+                ))
+              ) : (
+                <Text style={[styles.kpiDesc, { marginTop: 10 }]}>
+                  Log meals in Diary for today or switch to 7D Avg to view pillar scores.
+                </Text>
+              )}
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.kpiTitle}>Next Points to Unlock A+</Text>
+              {(activeDiet.topBoosters || []).map((tip, i) => (
+                <Text key={i} style={[styles.kpiDesc, { marginTop: 6, lineHeight: 18 }]}>• {tip}</Text>
+              ))}
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.kpiTitle}>7-Day Daily Grades</Text>
+              <View style={styles.dietWeekStrip}>
+                {dietQuality.dailyHistory.map(day => (
+                  <View key={day.date} style={styles.dietWeekCol}>
+                    <View style={[styles.dietWeekPill, { backgroundColor: day.hasData ? day.badgeColor : '#e2e8f0' }]}>
+                      <Text style={[styles.dietWeekGrade, !day.hasData && { color: '#64748b' }]}>
+                        {day.shortGrade}
+                      </Text>
+                    </View>
+                    <Text style={styles.dietWeekScore}>{day.hasData ? day.score : '—'}</Text>
+                    <Text style={styles.dietWeekDay}>{day.shortDay}</Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+
+            <View style={styles.card}>
+              <View style={styles.cardHeaderRow}>
+                <Text style={styles.kpiTitle}>Dr. Nutri Meal Quality Audit</Text>
+                <TouchableOpacity style={styles.bioAiBtn} onPress={handleGenerateDietAiPlan} disabled={loadingDietAi}>
+                  <Text style={styles.bioAiBtnText}>{loadingDietAi ? 'Analyzing...' : (aiDietPlan ? '↻ Refresh' : '✨ Optimize Diet')}</Text>
+                </TouchableOpacity>
+              </View>
+              {loadingDietAi ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10 }}>
+                  <ActivityIndicator size="small" color="#059669" />
+                  <Text style={{ fontSize: 12, color: '#64748b' }}>Reviewing macro & micronutrient density...</Text>
+                </View>
+              ) : aiDietPlan ? (
+                <Text style={{ fontSize: 13, color: '#334155', lineHeight: 20, marginTop: 8 }}>{aiDietPlan}</Text>
+              ) : (
+                <Text style={{ fontSize: 12, color: '#94a3b8', marginTop: 6, fontStyle: 'italic' }}>
+                  Tap "✨ Optimize Diet" for specific meal upgrades to raise your lowest pillars.
                 </Text>
               )}
             </View>
@@ -1104,5 +1341,33 @@ const styles = StyleSheet.create({
   legendDot: { width: 8, height: 8, borderRadius: 4 },
   legendText: { fontSize: 11, color: '#64748b', fontWeight: '600' },
   deficitStatRight: { fontSize: 13, fontWeight: '800', color: '#0f172a' },
-  tdeeInput: { flex: 1, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, fontSize: 14, fontWeight: '700', color: '#0f172a' }
+  tdeeInput: { flex: 1, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, fontSize: 14, fontWeight: '700', color: '#0f172a' },
+
+  wlCompareRow: { flexDirection: 'row', gap: 10, marginTop: 10 },
+  wlCompareBox: { flex: 1, backgroundColor: '#ecfdf5', borderWidth: 1, borderColor: '#a7f3d0', borderRadius: 12, padding: 12 },
+  wlCompareEyebrow: { fontSize: 9, fontWeight: '800', color: '#64748b', letterSpacing: 0.5 },
+  wlCompareVal: { fontSize: 20, fontWeight: '800', marginTop: 3 },
+  wlCompareSub: { fontSize: 10, fontWeight: '600', color: '#475569', marginTop: 2 },
+
+  dietCard: { backgroundColor: '#ffffff', borderRadius: 18, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: '#e2e8f0' },
+  dietTitle: { fontSize: 15, fontWeight: '800', color: '#0f172a', marginTop: 2 },
+  dietModeRow: { flexDirection: 'row', gap: 4, backgroundColor: '#f1f5f9', borderRadius: 10, padding: 3 },
+  dietModeChip: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8 },
+  dietModeChipActive: { backgroundColor: '#ffffff' },
+  dietModeText: { fontSize: 11, fontWeight: '700', color: '#64748b' },
+  dietModeTextActive: { color: '#059669', fontWeight: '800' },
+  dietHeroRow: { flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 14 },
+  dietMiniPillarRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  dietMiniPillarLabel: { width: 66, fontSize: 11, fontWeight: '700', color: '#334155' },
+  dietMiniBarBg: { flex: 1, height: 7, backgroundColor: '#f1f5f9', borderRadius: 4, overflow: 'hidden' },
+  dietMiniBarFill: { height: '100%', borderRadius: 4 },
+  dietMiniPillarPts: { width: 34, textAlign: 'right', fontSize: 11, fontWeight: '800', color: '#0f172a' },
+  dietModalBtn: { marginTop: 14, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 12, paddingVertical: 10, alignItems: 'center' },
+  dietModalBtnText: { fontSize: 12, fontWeight: '800', color: '#0f172a' },
+  dietWeekStrip: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 12 },
+  dietWeekCol: { alignItems: 'center', flex: 1 },
+  dietWeekPill: { width: 34, height: 34, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
+  dietWeekGrade: { fontSize: 12, fontWeight: '800', color: '#ffffff' },
+  dietWeekScore: { fontSize: 10, fontWeight: '800', color: '#0f172a', marginTop: 4 },
+  dietWeekDay: { fontSize: 10, fontWeight: '600', color: '#94a3b8', marginTop: 1 }
 });

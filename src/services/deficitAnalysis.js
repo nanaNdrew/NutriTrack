@@ -1,3 +1,5 @@
+import { addLocalDaysStr, toLocalDateStr } from '../utils/dateUtils';
+
 function round1(n) {
   return Math.round(n * 10) / 10;
 }
@@ -7,9 +9,7 @@ function round2(n) {
 }
 
 function addDays(dateStr, delta) {
-  const d = new Date(`${dateStr}T12:00:00`);
-  d.setDate(d.getDate() + delta);
-  return d.toISOString().split('T')[0];
+  return addLocalDaysStr(dateStr, delta);
 }
 
 function getWeekdayInfo(dateStr) {
@@ -169,7 +169,7 @@ export function computeDeficitAnalysis({
   const dailySeries = [];
   for (let i = windowDays - 1; i >= 0; i--) {
     const dStr = addDays(todayStr, -i);
-    let dayObj = daysMap[dStr] || (dStr === todayStr ? daysMap.today : null) || null;
+    let dayObj = daysMap[dStr] || null;
     if (!dayObj?.appleHealth && weeklyEnergyByDate.has(dStr)) {
       dayObj = {
         ...(dayObj || { water: 0, meals: {}, exercises: [] }),
@@ -179,7 +179,7 @@ export function computeDeficitAnalysis({
     dailySeries.push(summarizeDay(dStr, dayObj, baseline));
   }
 
-  const todayEntry = dailySeries[dailySeries.length - 1] || summarizeDay(todayStr, daysMap[todayStr] || daysMap.today, baseline);
+  const todayEntry = dailySeries[dailySeries.length - 1] || summarizeDay(todayStr, daysMap[todayStr], baseline);
   const loggedDays = dailySeries.filter(d => d.hasFoodLog);
 
   const avgIntake = loggedDays.length > 0
@@ -224,7 +224,7 @@ export function computeDeficitAnalysis({
     ? Math.round(weekendLogs.reduce((s, d) => s + d.deficit, 0) / weekendLogs.length)
     : null;
 
-  // Scale vs. Calorie Reality Check (adaptive TDEE from weight history)
+  // Scale vs. Calorie Reality Check (adaptive TDEE & actual vs estimated weight loss)
   const sortedWeights = [...(userProfile.weightHistory || [])]
     .filter(w => w?.date && !isNaN(Number(w.weight)))
     .sort((a, b) => (a.date > b.date ? 1 : a.date < b.date ? -1 : 0));
@@ -232,16 +232,74 @@ export function computeDeficitAnalysis({
   let scaleWeeklyPace = null;
   let scaleImpliedDeficit = null;
   let adaptiveTdee = null;
+  let actualWeightLossLbs = null;
+  let actualStartWeight = null;
+  let actualEndWeight = null;
+  let actualStartDate = null;
+  let actualEndDate = null;
+  let actualSpanDays = 0;
+  let spanEstimatedLossLbs = null;
+  let weightLossVarianceLbs = null;
+
   if (sortedWeights.length >= 2) {
-    const windowStart = addDays(todayStr, -Math.max(windowDays, 14));
-    const inWindow = sortedWeights.filter(w => w.date >= windowStart);
-    const pairSource = inWindow.length >= 2 ? inWindow : sortedWeights;
-    const firstW = pairSource[0];
-    const lastW = pairSource[pairSource.length - 1];
+    const windowStart = addDays(todayStr, -windowDays);
+    // Prefer the closest weigh-in on or just before windowStart as baseline, or earliest in window
+    const beforeOrAtStart = sortedWeights.filter(w => w.date <= windowStart);
+    const inWindow = sortedWeights.filter(w => w.date >= windowStart && w.date <= todayStr);
+    let firstW = null;
+    let lastW = sortedWeights[sortedWeights.length - 1];
+
+    if (beforeOrAtStart.length > 0 && lastW.date > beforeOrAtStart[beforeOrAtStart.length - 1].date) {
+      firstW = beforeOrAtStart[beforeOrAtStart.length - 1];
+    } else if (inWindow.length >= 2) {
+      firstW = inWindow[0];
+      lastW = inWindow[inWindow.length - 1];
+    } else {
+      firstW = sortedWeights[0];
+    }
+
     const spanDays = Math.max(
       1,
-      (new Date(`${lastW.date}T12:00:00`) - new Date(`${firstW.date}T12:00:00`)) / (1000 * 60 * 60 * 24)
+      Math.round((new Date(`${lastW.date}T12:00:00`) - new Date(`${firstW.date}T12:00:00`)) / (1000 * 60 * 60 * 24))
     );
+    if (firstW.date !== lastW.date) {
+      actualStartWeight = round1(Number(firstW.weight));
+      actualEndWeight = round1(Number(lastW.weight));
+      actualStartDate = firstW.date;
+      actualEndDate = lastW.date;
+      actualSpanDays = spanDays;
+      actualWeightLossLbs = round2(Number(firstW.weight) - Number(lastW.weight));
+
+      // Compute calorie-deficit estimated loss over the exact weigh-in span for apples-to-apples comparison
+      let spanCumulativeDeficit = 0;
+      let spanLoggedCount = 0;
+      let dCursor = addDays(actualStartDate, 1);
+      while (dCursor <= actualEndDate) {
+        let dayObj = daysMap[dCursor] || null;
+        if (!dayObj?.appleHealth && weeklyEnergyByDate.has(dCursor)) {
+          dayObj = {
+            ...(dayObj || { water: 0, meals: {}, exercises: [] }),
+            appleHealth: weeklyEnergyByDate.get(dCursor)
+          };
+        }
+        if (dayObj) {
+          const s = summarizeDay(dCursor, dayObj, baseline);
+          if (s.hasFoodLog && s.deficit !== null) {
+            spanCumulativeDeficit += s.deficit;
+            spanLoggedCount += 1;
+          }
+        }
+        dCursor = addDays(dCursor, 1);
+      }
+
+      if (spanLoggedCount > 0) {
+        spanEstimatedLossLbs = round2(spanCumulativeDeficit / 3500);
+        weightLossVarianceLbs = round2(actualWeightLossLbs - spanEstimatedLossLbs);
+      } else {
+        weightLossVarianceLbs = round2(actualWeightLossLbs - projectedFatLossLbs);
+      }
+    }
+
     if (spanDays >= 2) {
       scaleWeeklyPace = round2(((Number(lastW.weight) - Number(firstW.weight)) / spanDays) * 7);
       // Losing weight => negative pace => positive deficit
@@ -251,6 +309,9 @@ export function computeDeficitAnalysis({
       }
     }
   }
+
+  const startBaselineWeight = Number(userProfile.startWeight) || Number(sortedWeights[0]?.weight) || currentWeight;
+  const overallActualLossLbs = round2(startBaselineWeight - currentWeight);
 
   // Goal ETA from logged deficit pace
   const lbsToLose = round1(currentWeight - goalWeight);
@@ -268,6 +329,8 @@ export function computeDeficitAnalysis({
     } else {
       const targetDate = new Date(`${todayStr}T12:00:00`);
       targetDate.setDate(targetDate.getDate() + daysNeeded);
+      // Keep calculation anchored locally
+      void toLocalDateStr(targetDate);
       etaLabel = targetDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
     }
   } else if (loggedDays.length > 0) {
@@ -307,6 +370,15 @@ export function computeDeficitAnalysis({
     scaleWeeklyPace,
     scaleImpliedDeficit,
     adaptiveTdee,
+    actualWeightLossLbs,
+    actualStartWeight,
+    actualEndWeight,
+    actualStartDate,
+    actualEndDate,
+    actualSpanDays,
+    spanEstimatedLossLbs,
+    weightLossVarianceLbs,
+    overallActualLossLbs,
     estimatedTdee,
     bmr,
     lbsToLose,

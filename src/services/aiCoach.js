@@ -109,6 +109,26 @@ async function tryVertexExpress({ key, candidateModels, payload }) {
   return { error: errorMsg };
 }
 
+export function cleanAiMarkdown(rawText) {
+  if (!rawText || typeof rawText !== 'string') return '';
+  return rawText
+    .replace(/\r\n/g, '\n')
+    // Strip markdown headings like "### Title" -> "Title"
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    // Strip bold/italic wrappers (**text**, __text__)
+    .replace(/\*\*(.*?)\*\*/gs, '$1')
+    .replace(/__(.*?)__/gs, '$1')
+    // Strip inline code backticks
+    .replace(/`([^`]+)`/g, '$1')
+    // Convert leading markdown list markers ("- " or "* ") into clean bullet ("• ")
+    .replace(/^\s*[-*]\s+/gm, '• ')
+    // Remove any remaining stray double/triple asterisks
+    .replace(/\*{2,}/g, '')
+    // Collapse excess blank lines
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 async function callGemini({ key, preferredModel, systemContext, query }) {
   const candidateModels = getGeminiCandidateModels(preferredModel);
   const payload = {
@@ -174,20 +194,22 @@ export async function fetchAICoachReply({ aiConfig, systemContext, messages, que
   const detected = detectAIProvider(key);
   const provider = detected !== 'auto' ? detected : (aiConfig?.provider || 'auto');
 
+  let rawReply = null;
   if (provider === 'gemini') {
-    return callGemini({
+    rawReply = await callGemini({
       key,
       preferredModel: aiConfig?.model,
       systemContext,
       query
     });
+  } else {
+    rawReply = await callOpenAI({
+      key,
+      preferredModel: aiConfig?.model,
+      systemContext,
+      messages,
+      query
+    });
   }
-
-  return callOpenAI({
-    key,
-    preferredModel: aiConfig?.model,
-    systemContext,
-    messages,
-    query
-  });
+  return rawReply ? cleanAiMarkdown(rawReply) : null;
 }
