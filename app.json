@@ -1,0 +1,32 @@
+{
+  "expo": {
+    "name": "NutriTrack AI",
+    "slug": "nutritrack-ai",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0c1d31"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.nutritrack.app"
+    },
+    "android": {
+      "package": "com.nutritrack.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0c1d31"
+      }
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-status-bar"
+    ]
+  }
+}
