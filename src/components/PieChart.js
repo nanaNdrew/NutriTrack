@@ -1,5 +1,6 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import { useAppTheme } from '../theme/useAppTheme';
 
 /**
  * Pure React Native Pie / Donut Chart using clipped half-circle layers (no SVG dependency).
@@ -74,8 +75,10 @@ export default function PieChart({
   donutHoleRatio = 0,
   centerTitle = '',
   centerSub = '',
-  emptyColor = '#e2e8f0'
+  emptyColor
 }) {
+  const theme = useAppTheme();
+  const resolvedEmpty = emptyColor || theme.emptyPie;
   const positive = data.filter(item => (Number(item?.value) || 0) > 0);
   const total = positive.reduce((sum, item) => sum + Number(item.value), 0);
 
@@ -107,7 +110,7 @@ export default function PieChart({
             width: size,
             height: size,
             borderRadius: size / 2,
-            backgroundColor: positive.length === 1 ? positive[0].color : emptyColor
+            backgroundColor: positive.length === 1 ? positive[0].color : resolvedEmpty
           }
         ]}
       >
@@ -129,12 +132,13 @@ export default function PieChart({
             {
               width: holeSize,
               height: holeSize,
-              borderRadius: holeSize / 2
+              borderRadius: holeSize / 2,
+              backgroundColor: theme.donutHole
             }
           ]}
         >
-          {!!centerTitle && <Text style={styles.centerTitle}>{centerTitle}</Text>}
-          {!!centerSub && <Text style={styles.centerSub}>{centerSub}</Text>}
+          {!!centerTitle && <Text style={[styles.centerTitle, { color: theme.text }]}>{centerTitle}</Text>}
+          {!!centerSub && <Text style={[styles.centerSub, { color: theme.textMuted }]}>{centerSub}</Text>}
         </View>
       )}
     </View>

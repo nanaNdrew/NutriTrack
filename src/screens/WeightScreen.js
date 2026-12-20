@@ -5,6 +5,7 @@ import { connectAppleHealth, syncFromAppleHealth, syncWeightToAppleHealth, merge
 import { computeDeficitAnalysis } from '../services/deficitAnalysis';
 import { fetchAICoachReply } from '../services/aiCoach';
 import { getLocalTodayStr, toLocalDateStr, addLocalDaysStr } from '../utils/dateUtils';
+import { useAppTheme } from '../theme/useAppTheme';
 import ZoomableWeightChart from '../components/ZoomableWeightChart';
 
 function getTodayStr() {
@@ -26,6 +27,8 @@ function round1(n) {
 }
 
 export default function WeightScreen({ appState, saveState }) {
+  const t = useAppTheme();
+  const styles = useMemo(() => createStyles(t), [t]);
   const userProfile = appState?.userProfile || {};
   const currentWeight = Number(userProfile.weight || 174.5);
   const startWeight = Number(userProfile.startWeight || 182.0);
@@ -367,8 +370,8 @@ User Weight Profile:
               <Text style={styles.heroWeight}>{currentWeight}</Text>
               <Text style={styles.heroUnit}>lbs</Text>
             </View>
-            <View style={[styles.deltaPill, { backgroundColor: isTrendGood ? 'rgba(16, 185, 129, 0.18)' : 'rgba(245, 158, 11, 0.2)' }]}>
-              <Text style={[styles.deltaPillText, { color: isTrendGood ? '#34d399' : '#fbbf24' }]}>
+            <View style={[styles.deltaPill, { backgroundColor: isTrendGood ? t.accentTint : t.warnTint }]}>
+              <Text style={[styles.deltaPillText, { color: isTrendGood ? t.accent : t.warn }]}>
                 {totalChange <= 0 ? `▼ ${Math.abs(totalChange)}` : `▲ +${totalChange}`} lbs since start
               </Text>
             </View>
@@ -438,7 +441,7 @@ User Weight Profile:
           <View style={styles.heroStatDivider} />
           <View style={styles.heroStatItem}>
             <Text style={styles.heroStatLabel}>EST. GOAL</Text>
-            <Text style={[styles.heroStatVal, { color: '#34d399' }]}>{etaLabel}</Text>
+            <Text style={[styles.heroStatVal, { color: t.accent }]}>{etaLabel}</Text>
           </View>
         </View>
 
@@ -469,7 +472,7 @@ User Weight Profile:
         <View style={styles.wlCompareRow}>
           <View style={styles.wlBoxEst}>
             <Text style={styles.wlBoxLabel}>ESTIMATED LOSS</Text>
-            <Text style={[styles.wlBoxVal, { color: '#059669' }]}>
+            <Text style={[styles.wlBoxVal, { color: t.accent }]}>
               {deficitSummary.spanEstimatedLossLbs !== null
                 ? `${deficitSummary.spanEstimatedLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitSummary.spanEstimatedLossLbs)} lbs`
                 : `${deficitSummary.projectedFatLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitSummary.projectedFatLossLbs)} lbs`}
@@ -483,7 +486,7 @@ User Weight Profile:
 
           <View style={styles.wlBoxAct}>
             <Text style={styles.wlBoxLabel}>ACTUAL (WEIGH-INS)</Text>
-            <Text style={[styles.wlBoxVal, { color: '#0284c7' }]}>
+            <Text style={[styles.wlBoxVal, { color: t.info }]}>
               {deficitSummary.actualWeightLossLbs === null
                 ? `${deficitSummary.overallActualLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitSummary.overallActualLossLbs)} lbs`
                 : `${deficitSummary.actualWeightLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitSummary.actualWeightLossLbs)} lbs`}
@@ -758,10 +761,10 @@ User Weight Profile:
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f1f5f9', padding: 16 },
+const createStyles = (t) => StyleSheet.create({
+  container: { flex: 1, backgroundColor: t.bg, padding: 16 },
   toastBanner: {
-    backgroundColor: '#059669',
+    backgroundColor: t.accent,
     paddingVertical: 10,
     paddingHorizontal: 14,
     borderRadius: 12,
@@ -770,15 +773,17 @@ const styles = StyleSheet.create({
   toastText: { color: '#fff', fontWeight: '700', fontSize: 13, textAlign: 'center' },
 
   heroCard: {
-    backgroundColor: '#0c1d31',
+    backgroundColor: t.heroCard,
     borderRadius: 22,
     padding: 18,
-    marginBottom: 14
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: t.heroBorder
   },
   heroTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  heroEyebrow: { fontSize: 11, fontWeight: '800', color: '#94a3b8', letterSpacing: 1 },
-  heroWeight: { fontSize: 36, fontWeight: '800', color: '#ffffff' },
-  heroUnit: { fontSize: 16, fontWeight: '700', color: '#94a3b8' },
+  heroEyebrow: { fontSize: 11, fontWeight: '800', color: t.heroMuted, letterSpacing: 1 },
+  heroWeight: { fontSize: 36, fontWeight: '800', color: t.heroText },
+  heroUnit: { fontSize: 16, fontWeight: '700', color: t.heroMuted },
   deltaPill: { alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20, marginTop: 6 },
   deltaPillText: { fontSize: 12, fontWeight: '700' },
 
@@ -786,35 +791,35 @@ const styles = StyleSheet.create({
     width: 92,
     height: 92,
     borderRadius: 46,
-    backgroundColor: 'rgba(16, 185, 129, 0.14)',
+    backgroundColor: t.accentTint,
     borderWidth: 3,
-    borderColor: '#10b981',
+    borderColor: t.accentBright,
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: 6
   },
-  goalRingPct: { fontSize: 22, fontWeight: '800', color: '#ffffff' },
-  goalRingLabel: { fontSize: 10, fontWeight: '700', color: '#6ee7b7', textAlign: 'center', marginTop: 2 },
+  goalRingPct: { fontSize: 22, fontWeight: '800', color: t.heroText },
+  goalRingLabel: { fontSize: 10, fontWeight: '700', color: t.accent, textAlign: 'center', marginTop: 2 },
 
   trackSection: { marginTop: 16 },
-  trackBarBg: { height: 8, backgroundColor: 'rgba(255,255,255,0.12)', borderRadius: 4, overflow: 'hidden' },
-  trackBarFill: { height: '100%', backgroundColor: '#10b981', borderRadius: 4 },
+  trackBarBg: { height: 8, backgroundColor: t.heroTrack, borderRadius: 4, overflow: 'hidden' },
+  trackBarFill: { height: '100%', backgroundColor: t.accentBright, borderRadius: 4 },
   trackLabels: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 },
-  trackLabelText: { fontSize: 11, color: '#cbd5e1', fontWeight: '600' },
-  editTargetLink: { fontSize: 11, color: '#38bdf8', fontWeight: '700' },
+  trackLabelText: { fontSize: 11, color: t.heroSub, fontWeight: '600' },
+  editTargetLink: { fontSize: 11, color: t.info, fontWeight: '700' },
 
   targetEditBox: {
     flexDirection: 'row',
     gap: 8,
     alignItems: 'flex-end',
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: t.heroChipBg,
     borderRadius: 12,
     padding: 10,
     marginTop: 10
   },
-  targetEditLabel: { fontSize: 10, color: '#cbd5e1', fontWeight: '700', marginBottom: 4 },
-  targetEditInput: { backgroundColor: '#1e293b', color: '#fff', borderRadius: 8, padding: 8, fontSize: 14, fontWeight: '700' },
-  targetSaveBtn: { backgroundColor: '#10b981', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 8 },
+  targetEditLabel: { fontSize: 10, color: t.heroSub, fontWeight: '700', marginBottom: 4 },
+  targetEditInput: { backgroundColor: t.inputBg, color: t.inputText, borderRadius: 8, padding: 8, fontSize: 14, fontWeight: '700', borderWidth: 1, borderColor: t.border },
+  targetSaveBtn: { backgroundColor: t.accent, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 8 },
   targetSaveText: { color: '#fff', fontWeight: '800', fontSize: 12 },
 
   heroStatsRow: {
@@ -823,139 +828,139 @@ const styles = StyleSheet.create({
     marginTop: 16,
     paddingTop: 14,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.1)'
+    borderTopColor: t.border
   },
   heroStatItem: { flex: 1, alignItems: 'center' },
-  heroStatDivider: { width: 1, height: 26, backgroundColor: 'rgba(255,255,255,0.12)' },
-  heroStatLabel: { fontSize: 10, color: '#94a3b8', fontWeight: '700', letterSpacing: 0.5 },
-  heroStatVal: { fontSize: 14, color: '#ffffff', fontWeight: '800', marginTop: 3 },
+  heroStatDivider: { width: 1, height: 26, backgroundColor: t.border },
+  heroStatLabel: { fontSize: 10, color: t.heroMuted, fontWeight: '700', letterSpacing: 0.5 },
+  heroStatVal: { fontSize: 14, color: t.heroText, fontWeight: '800', marginTop: 3 },
 
   card: {
-    backgroundColor: '#ffffff',
+    backgroundColor: t.card,
     borderRadius: 18,
     padding: 16,
     marginBottom: 14,
     borderWidth: 1,
-    borderColor: '#e2e8f0'
+    borderColor: t.border
   },
   cardHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
-  cardTitle: { fontSize: 15, fontWeight: '800', color: '#0f172a' },
+  cardTitle: { fontSize: 15, fontWeight: '800', color: t.text },
 
-  healthSyncPill: { backgroundColor: '#fff1f2', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 20, borderWidth: 1, borderColor: '#fecdd3' },
-  healthSyncText: { fontSize: 11, fontWeight: '700', color: '#be123c' },
+  healthSyncPill: { backgroundColor: t.roseTint, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 20, borderWidth: 1, borderColor: t.accentBorder },
+  healthSyncText: { fontSize: 11, fontWeight: '700', color: t.roseText },
 
   stepperRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 12 },
-  stepBtn: { backgroundColor: '#f1f5f9', paddingVertical: 11, paddingHorizontal: 10, borderRadius: 10 },
-  stepBtnText: { fontSize: 12, fontWeight: '800', color: '#0f172a' },
-  stepBtnMinor: { backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0', paddingVertical: 10, paddingHorizontal: 8, borderRadius: 10 },
-  stepBtnMinorText: { fontSize: 11, fontWeight: '700', color: '#475569' },
+  stepBtn: { backgroundColor: t.cardSoft, paddingVertical: 11, paddingHorizontal: 10, borderRadius: 10 },
+  stepBtnText: { fontSize: 12, fontWeight: '800', color: t.text },
+  stepBtnMinor: { backgroundColor: t.cardAlt, borderWidth: 1, borderColor: t.border, paddingVertical: 10, paddingHorizontal: 8, borderRadius: 10 },
+  stepBtnMinorText: { fontSize: 11, fontWeight: '700', color: t.textSecondary },
   weightInputWrap: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#f8fafc',
+    backgroundColor: t.inputBg,
     borderWidth: 1,
-    borderColor: '#cbd5e1',
+    borderColor: t.borderStrong,
     borderRadius: 12,
     paddingHorizontal: 8,
     paddingVertical: 6
   },
-  weightBigInput: { fontSize: 22, fontWeight: '800', color: '#0f172a', textAlign: 'center', minWidth: 64 },
-  weightBigUnit: { fontSize: 13, fontWeight: '700', color: '#64748b', marginLeft: 2 },
+  weightBigInput: { fontSize: 22, fontWeight: '800', color: t.inputText, textAlign: 'center', minWidth: 64 },
+  weightBigUnit: { fontSize: 13, fontWeight: '700', color: t.textMuted, marginLeft: 2 },
 
-  primaryBtn: { backgroundColor: '#059669', paddingVertical: 13, borderRadius: 12, alignItems: 'center' },
+  primaryBtn: { backgroundColor: t.accent, paddingVertical: 13, borderRadius: 12, alignItems: 'center' },
   primaryBtnText: { color: '#ffffff', fontWeight: '800', fontSize: 14 },
 
   bodyMetricsGrid: { flexDirection: 'row', gap: 8 },
-  bodyMetricBox: { flex: 1, backgroundColor: '#f8fafc', borderRadius: 12, paddingVertical: 10, paddingHorizontal: 8, alignItems: 'center', borderWidth: 1, borderColor: '#e2e8f0' },
-  bodyMetricLabel: { fontSize: 10, fontWeight: '700', color: '#64748b' },
-  bodyMetricVal: { fontSize: 16, fontWeight: '800', color: '#0f172a', marginTop: 3 },
-  healthActivityStrip: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: '#fff1f2', borderRadius: 10, paddingVertical: 8, paddingHorizontal: 10, marginTop: 10 },
-  healthActivityText: { fontSize: 11, fontWeight: '700', color: '#9f1239' },
+  bodyMetricBox: { flex: 1, backgroundColor: t.cardAlt, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 8, alignItems: 'center', borderWidth: 1, borderColor: t.border },
+  bodyMetricLabel: { fontSize: 10, fontWeight: '700', color: t.textMuted },
+  bodyMetricVal: { fontSize: 16, fontWeight: '800', color: t.text, marginTop: 3 },
+  healthActivityStrip: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: t.roseTint, borderRadius: 10, paddingVertical: 8, paddingHorizontal: 10, marginTop: 10 },
+  healthActivityText: { fontSize: 11, fontWeight: '700', color: t.roseText },
 
-  historyCount: { fontSize: 11, fontWeight: '700', color: '#94a3b8' },
-  emptyText: { fontSize: 12, color: '#94a3b8', fontStyle: 'italic', paddingVertical: 8 },
+  historyCount: { fontSize: 11, fontWeight: '700', color: t.textSubtle },
+  emptyText: { fontSize: 12, color: t.textSubtle, fontStyle: 'italic', paddingVertical: 8 },
   historyRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingVertical: 11,
     borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9'
+    borderBottomColor: t.border
   },
   historyLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  timelineDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: '#cbd5e1' },
-  timelineDotLatest: { backgroundColor: '#059669' },
-  historyDate: { fontSize: 13, fontWeight: '700', color: '#1e293b' },
-  historyFullDate: { fontSize: 11, color: '#94a3b8', marginTop: 1 },
+  timelineDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: t.borderStrong },
+  timelineDotLatest: { backgroundColor: t.accent },
+  historyDate: { fontSize: 13, fontWeight: '700', color: t.textSecondary },
+  historyFullDate: { fontSize: 11, color: t.textSubtle, marginTop: 1 },
   historyRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   rowDeltaBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 },
   rowDeltaText: { fontSize: 11, fontWeight: '700' },
-  historyWeight: { fontSize: 15, fontWeight: '800', color: '#0f172a', minWidth: 62, textAlign: 'right' },
-  deleteText: { fontSize: 14, color: '#94a3b8', fontWeight: '700', paddingLeft: 4 },
+  historyWeight: { fontSize: 15, fontWeight: '800', color: t.text, minWidth: 62, textAlign: 'right' },
+  deleteText: { fontSize: 14, color: t.textSubtle, fontWeight: '700', paddingLeft: 4 },
 
   insightsHeroBtn: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: 'rgba(16, 185, 129, 0.16)',
+    backgroundColor: t.accentTint,
     borderWidth: 1,
-    borderColor: 'rgba(52, 211, 153, 0.4)',
+    borderColor: t.accentBorder,
     borderRadius: 12,
     paddingVertical: 10,
     paddingHorizontal: 14,
     marginTop: 14
   },
-  insightsHeroBtnText: { color: '#ecfdf5', fontSize: 13, fontWeight: '800' },
-  insightsHeroArrow: { color: '#34d399', fontSize: 15, fontWeight: '800' },
+  insightsHeroBtnText: { color: t.accent, fontSize: 13, fontWeight: '800' },
+  insightsHeroArrow: { color: t.accentBright, fontSize: 15, fontWeight: '800' },
 
   dropdownHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  dropdownSub: { fontSize: 11, color: '#64748b', marginTop: 2, fontWeight: '600' },
-  dropdownPill: { backgroundColor: '#f1f5f9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 },
-  dropdownPillText: { fontSize: 11, fontWeight: '800', color: '#0f172a' },
-  showMoreBtn: { alignItems: 'center', paddingVertical: 10, marginTop: 4, backgroundColor: '#f8fafc', borderRadius: 10 },
-  showMoreText: { fontSize: 12, fontWeight: '700', color: '#0284c7' },
+  dropdownSub: { fontSize: 11, color: t.textMuted, marginTop: 2, fontWeight: '600' },
+  dropdownPill: { backgroundColor: t.cardSoft, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 },
+  dropdownPillText: { fontSize: 11, fontWeight: '800', color: t.text },
+  showMoreBtn: { alignItems: 'center', paddingVertical: 10, marginTop: 4, backgroundColor: t.cardAlt, borderRadius: 10 },
+  showMoreText: { fontSize: 12, fontWeight: '700', color: t.info },
 
-  modalSafe: { flex: 1, backgroundColor: '#f1f5f9' },
+  modalSafe: { flex: 1, backgroundColor: t.bg },
   modalHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 },
-  modalTitle: { fontSize: 20, fontWeight: '800', color: '#0f172a' },
-  modalSub: { fontSize: 12, color: '#64748b', marginTop: 2 },
-  modalCloseBtn: { backgroundColor: '#e2e8f0', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10 },
-  modalCloseText: { fontSize: 12, fontWeight: '800', color: '#0f172a' },
+  modalTitle: { fontSize: 20, fontWeight: '800', color: t.text },
+  modalSub: { fontSize: 12, color: t.textMuted, marginTop: 2 },
+  modalCloseBtn: { backgroundColor: t.cardSoft, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10 },
+  modalCloseText: { fontSize: 12, fontWeight: '800', color: t.text },
   insightGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 14 },
   insightStatCard: {
     width: '48%',
-    backgroundColor: '#ffffff',
+    backgroundColor: t.card,
     borderRadius: 14,
     padding: 14,
     borderWidth: 1,
-    borderColor: '#e2e8f0'
+    borderColor: t.border
   },
-  insightStatLabel: { fontSize: 10, fontWeight: '700', color: '#64748b', letterSpacing: 0.5 },
-  insightStatVal: { fontSize: 16, fontWeight: '800', color: '#0f172a', marginTop: 4 },
-  insightBody: { fontSize: 13, color: '#334155', lineHeight: 20, marginTop: 6 },
-  aiGenerateBtn: { backgroundColor: '#059669', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10 },
+  insightStatLabel: { fontSize: 10, fontWeight: '700', color: t.textMuted, letterSpacing: 0.5 },
+  insightStatVal: { fontSize: 16, fontWeight: '800', color: t.text, marginTop: 4 },
+  insightBody: { fontSize: 13, color: t.textSecondary, lineHeight: 20, marginTop: 6 },
+  aiGenerateBtn: { backgroundColor: t.accent, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10 },
   aiGenerateText: { color: '#ffffff', fontSize: 12, fontWeight: '800' },
   wlCompareRow: { flexDirection: 'row', gap: 10, marginTop: 10 },
   wlBoxEst: {
     flex: 1,
-    backgroundColor: '#ecfdf5',
+    backgroundColor: t.accentTint,
     borderWidth: 1,
-    borderColor: '#a7f3d0',
+    borderColor: t.accentBorder,
     borderRadius: 12,
     padding: 12
   },
   wlBoxAct: {
     flex: 1,
-    backgroundColor: '#eff6ff',
+    backgroundColor: t.infoTint,
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: t.infoBorder,
     borderRadius: 12,
     padding: 12
   },
-  wlBoxLabel: { fontSize: 9, fontWeight: '800', color: '#64748b', letterSpacing: 0.5 },
+  wlBoxLabel: { fontSize: 9, fontWeight: '800', color: t.textMuted, letterSpacing: 0.5 },
   wlBoxVal: { fontSize: 20, fontWeight: '800', marginTop: 3 },
-  wlBoxSub: { fontSize: 10, fontWeight: '600', color: '#475569', marginTop: 2 },
-  wlVarianceNote: { fontSize: 11, color: '#475569', marginTop: 8, lineHeight: 16 }
+  wlBoxSub: { fontSize: 10, fontWeight: '600', color: t.textSecondary, marginTop: 2 },
+  wlVarianceNote: { fontSize: 11, color: t.textSecondary, marginTop: 8, lineHeight: 16 }
 });

@@ -41,17 +41,27 @@ export async function searchUSDAFoods(query, apiKey = DEFAULT_USDA_KEY, pageSize
   if (!data.foods || !Array.isArray(data.foods)) return [];
 
   return data.foods.map((f, idx) => {
-    // Energy in kcal
-    const cal = getNutrient(f, n => (n.nutrientName || '').toLowerCase().includes('energy') && (n.unitName || '').toLowerCase() === 'kcal')
+    // USDA /foods/search reports foodNutrients per 100g/100mL
+    const rawCal = getNutrient(f, n => (n.nutrientName || '').toLowerCase().includes('energy') && (n.unitName || '').toLowerCase() === 'kcal')
       || getNutrient(f, n => n.nutrientId === 1008 || n.nutrientId === 208);
-    const protein = getNutrient(f, n => (n.nutrientName || '').toLowerCase().includes('protein') || n.nutrientId === 1003);
-    const fat = getNutrient(f, n => (n.nutrientName || '').toLowerCase().includes('total lipid') || n.nutrientId === 1004);
-    const carbs = getNutrient(f, n => (n.nutrientName || '').toLowerCase().includes('carbohydrate') || n.nutrientId === 1005);
-    const fiber = getNutrient(f, n => (n.nutrientName || '').toLowerCase().includes('fiber') || n.nutrientId === 1079);
-    const sodium = getNutrient(f, n => (n.nutrientName || '').toLowerCase().includes('sodium') || n.nutrientId === 1093);
+    const rawProtein = getNutrient(f, n => (n.nutrientName || '').toLowerCase().includes('protein') || n.nutrientId === 1003);
+    const rawFat = getNutrient(f, n => (n.nutrientName || '').toLowerCase().includes('total lipid') || n.nutrientId === 1004);
+    const rawCarbs = getNutrient(f, n => (n.nutrientName || '').toLowerCase().includes('carbohydrate') || n.nutrientId === 1005);
+    const rawFiber = getNutrient(f, n => (n.nutrientName || '').toLowerCase().includes('fiber') || n.nutrientId === 1079);
+    const rawSodium = getNutrient(f, n => (n.nutrientName || '').toLowerCase().includes('sodium') || n.nutrientId === 1093);
 
-    const serving = f.householdServingFullText
-      || (f.servingSize ? `${f.servingSize} ${f.servingSizeUnit || 'g'}` : '100g');
+    const sizeNum = Number(f.servingSize);
+    const sizeUnit = String(f.servingSizeUnit || '').trim().toLowerCase();
+    const isScalableUnit = sizeUnit === 'g' || sizeUnit === 'grm' || sizeUnit === 'ml' || sizeUnit === 'mlt' || sizeUnit === '';
+    const hasServingScale = f.dataType === 'Branded' && Number.isFinite(sizeNum) && sizeNum > 0 && isScalableUnit;
+    const scale = hasServingScale ? sizeNum / 100 : 1;
+
+    const round1 = v => Math.round(v * scale * 10) / 10;
+    const serving = hasServingScale
+      ? (f.householdServingFullText ? `${f.householdServingFullText} (${Math.round(sizeNum)}${sizeUnit || 'g'})` : `${Math.round(sizeNum)}${sizeUnit || 'g'}`)
+      : (f.dataType === 'Branded' && Number.isFinite(sizeNum) && sizeNum > 0
+        ? `100g (pkg serving: ${sizeNum} ${f.servingSizeUnit || ''})`
+        : '100g');
 
     const brand = f.brandOwner || f.brandName || (f.dataType ? `USDA (${f.dataType})` : 'USDA Standard');
 
@@ -60,12 +70,12 @@ export async function searchUSDAFoods(query, apiKey = DEFAULT_USDA_KEY, pageSize
       name: formatFoodName(f.description),
       brand,
       serving,
-      calories: Math.round(cal),
-      carbs,
-      protein,
-      fat,
-      fiber,
-      sodium,
+      calories: Math.round(rawCal * scale),
+      carbs: round1(rawCarbs),
+      protein: round1(rawProtein),
+      fat: round1(rawFat),
+      fiber: round1(rawFiber),
+      sodium: Math.round(rawSodium * scale),
       source: 'usda'
     };
   });

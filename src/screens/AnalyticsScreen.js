@@ -4,7 +4,9 @@ import { connectAppleHealth, syncFromAppleHealth, mergeAppleHealthData } from '.
 import { computeBiologicalAge } from '../services/bioAge';
 import { computeDeficitAnalysis } from '../services/deficitAnalysis';
 import { computeDietQuality } from '../services/dietQuality';
+import { computeSleepRecovery } from '../services/sleepRecovery';
 import { toLocalDateStr, useLocalTodayStr } from '../utils/dateUtils';
+import { useAppTheme } from '../theme/useAppTheme';
 import { fetchAICoachReply } from '../services/aiCoach';
 
 const STEP_GOAL_PRESETS = [8000, 10000, 12000];
@@ -29,6 +31,8 @@ function buildFallbackWeek(todayStr, todaySteps) {
 }
 
 export default function AnalyticsScreen({ appState, saveState }) {
+  const t = useAppTheme();
+  const styles = useMemo(() => createStyles(t), [t]);
   const todayStr = useLocalTodayStr();
   const today = appState?.days?.[todayStr] || { meals: {}, exercises: [] };
   const userProfile = appState?.userProfile || {};
@@ -50,6 +54,11 @@ export default function AnalyticsScreen({ appState, saveState }) {
   const [dietModalOpen, setDietModalOpen] = useState(false);
   const [aiDietPlan, setAiDietPlan] = useState('');
   const [loadingDietAi, setLoadingDietAi] = useState(false);
+  const [sleepModalOpen, setSleepModalOpen] = useState(false);
+  const [sleepHoursInput, setSleepHoursInput] = useState(today.sleep?.hours ? String(today.sleep.hours) : '7.5');
+  const [sleepQualityInput, setSleepQualityInput] = useState(today.sleep?.quality || 4);
+  const [aiSleepPlan, setAiSleepPlan] = useState('');
+  const [loadingSleepAi, setLoadingSleepAi] = useState(false);
   const latestStateRef = useRef(appState);
   latestStateRef.current = appState;
 
@@ -223,6 +232,71 @@ export default function AnalyticsScreen({ appState, saveState }) {
     windowDays: deficitWindow
   }), [appState, todayStr, deficitWindow]);
 
+  const sleepRecovery = useMemo(() => computeSleepRecovery({
+    appState,
+    todayStr,
+    sleepGoalHours: userProfile.sleepGoal || 7.5,
+    dietScore: dietQuality.today.hasData ? dietQuality.today.score : dietQuality.weekly.score,
+    avgDailyDeficit: deficitAnalysis.avgDailyDeficit
+  }), [appState, todayStr, userProfile.sleepGoal, dietQuality, deficitAnalysis.avgDailyDeficit]);
+
+  useEffect(() => {
+    const curHours = today.sleep?.hours || sleepRecovery.lastNight.hours;
+    if (curHours > 0) setSleepHoursInput(String(curHours));
+    if (today.sleep?.quality) setSleepQualityInput(today.sleep.quality);
+  }, [today.sleep?.hours, today.sleep?.quality, sleepRecovery.lastNight.hours]);
+
+  const handleSaveManualSleep = () => {
+    if (!saveState) return;
+    const hrs = Math.round(Math.min(16, Math.max(1, parseFloat(sleepHoursInput) || 7.5)) * 10) / 10;
+    const base = latestStateRef.current || appState || {};
+    const days = { ...(base.days || {}) };
+    const baseDay = days[todayStr] || {
+      water: 0,
+      meals: { breakfast: [], lunch: [], dinner: [], snacks: [] },
+      exercises: []
+    };
+    days[todayStr] = {
+      ...baseDay,
+      sleep: {
+        hours: hrs,
+        quality: sleepQualityInput,
+        loggedAt: new Date().toISOString()
+      }
+    };
+    saveState({ ...base, days });
+  };
+
+  const handleGenerateSleepAiPlan = async () => {
+    if (loadingSleepAi) return;
+    setLoadingSleepAi(true);
+    try {
+      const factorLines = sleepRecovery.recoveryFactors
+        .map(f => `- ${f.label}: ${f.score ?? 'N/A'}/100 (${f.detail})`)
+        .join('\n');
+      const context = `You are Dr. Nutri, a sleep & metabolic recovery specialist.
+Sleep & Recovery Summary:
+- Last Night Sleep: ${sleepRecovery.lastNight.hours > 0 ? `${sleepRecovery.lastNight.hours} hrs` : 'Not logged'} (Sleep Score: ${sleepRecovery.sleepScore ?? 'N/A'}/100)
+- 7-Day Sleep Avg: ${sleepRecovery.avgHours > 0 ? `${sleepRecovery.avgHours} hrs` : 'N/A'}
+- Recovery Readiness: ${sleepRecovery.recoveryScore}% (${sleepRecovery.recoveryStatus})
+- HRV: ${sleepRecovery.hrvMs ? `${sleepRecovery.hrvMs} ms` : 'N/A'} | Resting HR: ${sleepRecovery.restingHr ? `${sleepRecovery.restingHr} bpm` : 'N/A'}
+- Avg Calorie Deficit: ${deficitAnalysis.avgDailyDeficit} kcal/day
+Factors:
+${factorLines}`;
+      const reply = await fetchAICoachReply({
+        aiConfig: userProfile.aiConfig,
+        systemContext: context,
+        messages: [],
+        query: 'Give me 3 specific recovery & sleep optimization actions (training intensity today, evening nutrition, and sleep hygiene).'
+      });
+      setAiSleepPlan(reply || sleepRecovery.recoveryAdvice);
+    } catch (err) {
+      setAiSleepPlan(`${sleepRecovery.recoveryAdvice} (${err.message})`);
+    } finally {
+      setLoadingSleepAi(false);
+    }
+  };
+
   const selectedDeficitDay = useMemo(() => {
     const found = deficitAnalysis.dailySeries.find(d => d.date === selectedDeficitDate);
     if (found) return found;
@@ -339,8 +413,8 @@ ${pillarSummary || 'No meals logged yet'}`;
               <Text style={styles.bioBigAge}>{bioAgeResult.bioAge}</Text>
               <Text style={styles.bioAgeUnit}>yrs</Text>
             </View>
-            <View style={[styles.bioGapBadge, { backgroundColor: bioAgeResult.ageDiff <= 0 ? '#ecfdf5' : '#fef3c7' }]}>
-              <Text style={[styles.bioGapText, { color: bioAgeResult.ageDiff <= 0 ? '#059669' : '#b45309' }]}>
+            <View style={[styles.bioGapBadge, { backgroundColor: bioAgeResult.ageDiff <= 0 ? t.accentTint : t.warnTint }]}>
+              <Text style={[styles.bioGapText, { color: bioAgeResult.ageDiff <= 0 ? t.accent : t.warn }]}>
                 {bioAgeResult.ageDiff < 0
                   ? `${Math.abs(bioAgeResult.ageDiff)} yrs younger`
                   : (bioAgeResult.ageDiff > 0 ? `+${bioAgeResult.ageDiff} yrs older` : 'Matches age')}{' '}
@@ -379,6 +453,77 @@ ${pillarSummary || 'No meals logged yet'}`;
         </TouchableOpacity>
       </View>
 
+      {/* Sleep Score & Recovery Card */}
+      <View style={styles.sleepHeroCard}>
+        <View style={styles.cardHeaderRow}>
+          <View>
+            <Text style={styles.stepsEyebrow}>SLEEP SCORE & RECOVERY</Text>
+            <Text style={[styles.sleepSubtitle, { color: t.heroSub }]}>
+              {sleepRecovery.recoveryAdvice}
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.sleepDualRow}>
+          <View style={[styles.sleepDualBox, { backgroundColor: t.cardAlt, borderColor: t.border }]}>
+            <Text style={[styles.sleepBoxEyebrow, { color: t.textMuted }]}>SLEEP SCORE</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 5, marginTop: 2 }}>
+              <Text style={[styles.sleepBigNum, { color: sleepRecovery.sleepScore !== null ? sleepRecovery.sleepColor : t.textSubtle }]}>
+                {sleepRecovery.sleepScore !== null ? sleepRecovery.sleepScore : '—'}
+              </Text>
+              <Text style={[styles.sleepUnit, { color: t.textMuted }]}>/ 100</Text>
+            </View>
+            <Text style={[styles.sleepBoxSub, { color: t.textSecondary }]}>
+              {sleepRecovery.lastNight.hours > 0
+                ? `${sleepRecovery.lastNight.hours}h • ${sleepRecovery.sleepLabel}`
+                : 'No sleep logged yet'}
+            </Text>
+          </View>
+
+          <View style={[styles.sleepDualBox, { backgroundColor: t.cardAlt, borderColor: t.border }]}>
+            <Text style={[styles.sleepBoxEyebrow, { color: t.textMuted }]}>RECOVERY READINESS</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 5, marginTop: 2 }}>
+              <Text
+                style={[
+                  styles.sleepBigNum,
+                  {
+                    color: sleepRecovery.recoveryTone === 'green' || sleepRecovery.recoveryTone === 'teal'
+                      ? t.accent
+                      : (sleepRecovery.recoveryTone === 'amber' ? t.warn : t.danger)
+                  }
+                ]}
+              >
+                {sleepRecovery.recoveryScore}%
+              </Text>
+            </View>
+            <Text style={[styles.sleepBoxSub, { color: t.textSecondary }]}>
+              {sleepRecovery.recoveryStatus}
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.activityPillStrip}>
+          <View style={styles.activityCell}>
+            <Text style={styles.activityLabel}>7D AVG SLEEP</Text>
+            <Text style={styles.activityVal}>{sleepRecovery.avgHours > 0 ? `${sleepRecovery.avgHours}h` : '—'}</Text>
+          </View>
+          <View style={styles.activityDivider} />
+          <View style={styles.activityCell}>
+            <Text style={styles.activityLabel}>HRV</Text>
+            <Text style={styles.activityVal}>{sleepRecovery.hrvMs ? `${sleepRecovery.hrvMs} ms` : '—'}</Text>
+          </View>
+          <View style={styles.activityDivider} />
+          <View style={styles.activityCell}>
+            <Text style={styles.activityLabel}>RESTING HR</Text>
+            <Text style={styles.activityVal}>{sleepRecovery.restingHr ? `${sleepRecovery.restingHr} bpm` : '—'}</Text>
+          </View>
+        </View>
+
+        <TouchableOpacity style={styles.bioBtn} onPress={() => setSleepModalOpen(true)}>
+          <Text style={styles.bioBtnText}>😴 Log Sleep, View 7D Trend & Recovery Coach →</Text>
+        </TouchableOpacity>
+      </View>
+
       {/* Calorie Deficit Analysis Card */}
       <View style={styles.deficitHeroCard}>
         <View style={styles.cardHeaderRow}>
@@ -388,7 +533,7 @@ ${pillarSummary || 'No meals logged yet'}`;
               <Text
                 style={[
                   styles.deficitBigVal,
-                  deficitAnalysis.avgDailyDeficit < 0 && { color: '#fca5a5' }
+                  deficitAnalysis.avgDailyDeficit < 0 && { color: t.danger }
                 ]}
               >
                 {deficitAnalysis.loggedDaysCount > 0
@@ -421,7 +566,7 @@ ${pillarSummary || 'No meals logged yet'}`;
             <Text
               style={[
                 styles.deficitKpiVal,
-                deficitAnalysis.today.deficit !== null && deficitAnalysis.today.deficit < 0 && { color: '#fca5a5' }
+                deficitAnalysis.today.deficit !== null && deficitAnalysis.today.deficit < 0 && { color: t.danger }
               ]}
             >
               {deficitAnalysis.today.deficit === null
@@ -434,7 +579,7 @@ ${pillarSummary || 'No meals logged yet'}`;
           <View style={styles.activityDivider} />
           <View style={styles.deficitKpiCell}>
             <Text style={styles.deficitKpiLabel}>EST. WEIGHT LOSS</Text>
-            <Text style={[styles.deficitKpiVal, { color: '#6ee7b7' }]}>
+            <Text style={[styles.deficitKpiVal, { color: t.accent }]}>
               {deficitAnalysis.projectedFatLossLbs >= 0
                 ? `-${deficitAnalysis.projectedFatLossLbs} lbs`
                 : `+${Math.abs(deficitAnalysis.projectedFatLossLbs)} lbs`}
@@ -443,7 +588,7 @@ ${pillarSummary || 'No meals logged yet'}`;
           <View style={styles.activityDivider} />
           <View style={styles.deficitKpiCell}>
             <Text style={styles.deficitKpiLabel}>ACTUAL (WEIGH-INS)</Text>
-            <Text style={[styles.deficitKpiVal, { color: (deficitAnalysis.actualWeightLossLbs ?? 0) >= 0 ? '#38bdf8' : '#fca5a5' }]}>
+            <Text style={[styles.deficitKpiVal, { color: (deficitAnalysis.actualWeightLossLbs ?? 0) >= 0 ? t.info : t.danger }]}>
               {deficitAnalysis.actualWeightLossLbs === null
                 ? 'Need 2+'
                 : `${deficitAnalysis.actualWeightLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitAnalysis.actualWeightLossLbs)} lbs`}
@@ -453,8 +598,8 @@ ${pillarSummary || 'No meals logged yet'}`;
 
         <View style={styles.deficitSubBanner}>
           <Text style={styles.deficitSubText}>
-            Consistency <Text style={{ color: '#fff', fontWeight: '800' }}>{deficitAnalysis.deficitConsistencyPct}%</Text> ({deficitAnalysis.deficitDaysCount}/{deficitAnalysis.loggedDaysCount} days) • Pace{' '}
-            <Text style={{ color: '#38bdf8', fontWeight: '800' }}>
+            Consistency <Text style={{ color: t.heroText, fontWeight: '800' }}>{deficitAnalysis.deficitConsistencyPct}%</Text> ({deficitAnalysis.deficitDaysCount}/{deficitAnalysis.loggedDaysCount} days) • Pace{' '}
+            <Text style={{ color: t.info, fontWeight: '800' }}>
               {deficitAnalysis.projectedWeeklyLossLbs >= 0 ? '-' : '+'}{Math.abs(deficitAnalysis.projectedWeeklyLossLbs)} lb/wk
             </Text>
             {deficitAnalysis.actualStartWeight !== null && (
@@ -932,7 +1077,7 @@ ${pillarSummary || 'No meals logged yet'}`;
               <View style={styles.wlCompareRow}>
                 <View style={styles.wlCompareBox}>
                   <Text style={styles.wlCompareEyebrow}>ESTIMATED LOSS</Text>
-                  <Text style={[styles.wlCompareVal, { color: '#059669' }]}>
+                  <Text style={[styles.wlCompareVal, { color: t.accent }]}>
                     {deficitAnalysis.spanEstimatedLossLbs !== null
                       ? `${deficitAnalysis.spanEstimatedLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitAnalysis.spanEstimatedLossLbs)} lbs`
                       : `${deficitAnalysis.projectedFatLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitAnalysis.projectedFatLossLbs)} lbs`}
@@ -944,9 +1089,9 @@ ${pillarSummary || 'No meals logged yet'}`;
                   </Text>
                 </View>
 
-                <View style={[styles.wlCompareBox, { backgroundColor: '#eff6ff', borderColor: '#bfdbfe' }]}>
+                <View style={[styles.wlCompareBox, { backgroundColor: t.infoTint, borderColor: t.infoBorder }]}>
                   <Text style={styles.wlCompareEyebrow}>ACTUAL (WEIGH-INS)</Text>
-                  <Text style={[styles.wlCompareVal, { color: '#0284c7' }]}>
+                  <Text style={[styles.wlCompareVal, { color: t.info }]}>
                     {deficitAnalysis.actualWeightLossLbs === null
                       ? '--'
                       : `${deficitAnalysis.actualWeightLossLbs >= 0 ? '-' : '+'}${Math.abs(deficitAnalysis.actualWeightLossLbs)} lbs`}
@@ -1214,160 +1359,354 @@ ${pillarSummary || 'No meals logged yet'}`;
         </SafeAreaView>
       </Modal>
 
+      {/* Sleep Score & Recovery Breakdown Modal */}
+      <Modal visible={sleepModalOpen} animationType="slide" onRequestClose={() => setSleepModalOpen(false)}>
+        <SafeAreaView style={styles.bioModalSafe}>
+          <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <ScrollView style={{ flex: 1, padding: 16 }} keyboardShouldPersistTaps="handled">
+            <View style={styles.bioModalHeader}>
+              <View>
+                <Text style={styles.bioModalTitle}>Sleep Score & Recovery</Text>
+                <Text style={styles.bioModalSub}>
+                  Sleep {sleepRecovery.sleepScore ?? '—'}/100 • Recovery {sleepRecovery.recoveryScore}% ({sleepRecovery.recoveryStatus})
+                </Text>
+              </View>
+              <TouchableOpacity style={styles.bioModalClose} onPress={() => setSleepModalOpen(false)}>
+                <Text style={styles.bioModalCloseText}>✕ Close</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Quick Sleep Logger */}
+            <View style={styles.card}>
+              <Text style={styles.kpiTitle}>Log Last Night's Sleep</Text>
+              <Text style={[styles.kpiDesc, { marginTop: 2, marginBottom: 10 }]}>
+                Auto-syncs with Apple Watch Sleep Stages when connected, or log manually anytime.
+              </Text>
+
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+                <TouchableOpacity
+                  style={styles.sleepStepBtn}
+                  onPress={() => {
+                    const next = Math.max(1, Math.round(((parseFloat(sleepHoursInput) || 7.5) - 0.5) * 10) / 10);
+                    setSleepHoursInput(String(next));
+                  }}
+                >
+                  <Text style={styles.sleepStepText}>−0.5h</Text>
+                </TouchableOpacity>
+                <View style={styles.sleepHoursBox}>
+                  <TextInput
+                    style={styles.sleepHoursInput}
+                    keyboardType="decimal-pad"
+                    value={sleepHoursInput}
+                    onChangeText={setSleepHoursInput}
+                  />
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: t.textMuted }}>hrs</Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.sleepStepBtn}
+                  onPress={() => {
+                    const next = Math.min(16, Math.round(((parseFloat(sleepHoursInput) || 7.5) + 0.5) * 10) / 10);
+                    setSleepHoursInput(String(next));
+                  }}
+                >
+                  <Text style={styles.sleepStepText}>+0.5h</Text>
+                </TouchableOpacity>
+              </View>
+
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: t.textSecondary }}>Restfulness:</Text>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  {[1, 2, 3, 4, 5].map(star => (
+                    <TouchableOpacity
+                      key={star}
+                      style={[
+                        styles.sleepStarChip,
+                        sleepQualityInput === star && { backgroundColor: t.accent, borderColor: t.accent }
+                      ]}
+                      onPress={() => setSleepQualityInput(star)}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: sleepQualityInput === star ? '#fff' : t.textMuted }}>
+                        {star}★
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+
+              <TouchableOpacity style={styles.bioAiBtn} onPress={handleSaveManualSleep}>
+                <Text style={[styles.bioAiBtnText, { textAlign: 'center', paddingVertical: 4 }]}>Save Sleep Entry</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* 7-Day Sleep Duration Bars */}
+            <View style={styles.card}>
+              <View style={styles.cardHeaderRow}>
+                <Text style={styles.kpiTitle}>7-Day Sleep Duration</Text>
+                <Text style={styles.goalsHitBadge}>{sleepRecovery.targetHitCount}/7 nights</Text>
+              </View>
+              <View style={styles.stepChartArea}>
+                <View style={[styles.stepGoalLine, { bottom: `${Math.round((sleepRecovery.sleepGoalHours / 10) * 100)}%` }]}>
+                  <Text style={styles.stepGoalTag}>{sleepRecovery.sleepGoalHours}h goal</Text>
+                </View>
+                <View style={styles.stepBarsRow}>
+                  {sleepRecovery.weeklyHistory.map(night => {
+                    const hPct = night.hours > 0 ? Math.min(96, Math.max(8, Math.round((night.hours / 10) * 100))) : 4;
+                    const hit = night.hours >= sleepRecovery.sleepGoalHours - 0.5;
+                    return (
+                      <View key={night.date} style={styles.stepBarCol}>
+                        <Text style={styles.stepBarTopVal}>{night.hours > 0 ? `${night.hours}h` : '—'}</Text>
+                        <View style={styles.stepBarTrack}>
+                          <View
+                            style={[
+                              styles.stepBarFill,
+                              { height: `${hPct}%` },
+                              night.hours > 0 && { backgroundColor: hit ? t.accentBright : t.warn }
+                            ]}
+                          />
+                        </View>
+                        <Text style={styles.stepBarDay}>{night.shortDay}</Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {sleepRecovery.lastNight.stagesAvailable && (
+                <View style={styles.macroSplitRow}>
+                  <View style={styles.macroCol}>
+                    <Text style={[styles.macroColVal, { color: t.info }]}>{sleepRecovery.lastNight.deepMins}m</Text>
+                    <Text style={styles.macroColLabel}>Deep</Text>
+                  </View>
+                  <View style={styles.macroCol}>
+                    <Text style={[styles.macroColVal, { color: t.accent }]}>{sleepRecovery.lastNight.remMins}m</Text>
+                    <Text style={styles.macroColLabel}>REM</Text>
+                  </View>
+                  <View style={styles.macroCol}>
+                    <Text style={styles.macroColVal}>{sleepRecovery.lastNight.coreMins}m</Text>
+                    <Text style={styles.macroColLabel}>Core</Text>
+                  </View>
+                  <View style={styles.macroCol}>
+                    <Text style={[styles.macroColVal, { color: t.warn }]}>{sleepRecovery.lastNight.efficiencyPct}%</Text>
+                    <Text style={styles.macroColLabel}>Efficiency</Text>
+                  </View>
+                </View>
+              )}
+            </View>
+
+            {/* Recovery Factors Breakdown */}
+            <View style={styles.card}>
+              <Text style={styles.kpiTitle}>Recovery Readiness Factors</Text>
+              {sleepRecovery.recoveryFactors.map((f, idx) => (
+                <View key={f.key} style={[styles.bioFactorRow, idx === sleepRecovery.recoveryFactors.length - 1 && { borderBottomWidth: 0 }]}>
+                  <View style={{ flex: 1, paddingRight: 8 }}>
+                    <Text style={styles.bioFactorName}>{f.label}</Text>
+                    <Text style={styles.bioFactorDetail}>{f.detail}</Text>
+                  </View>
+                  <View style={[styles.bioFactorBadge, { backgroundColor: (f.score ?? 0) >= 75 ? t.accentTint : t.warnTint }]}>
+                    <Text style={[styles.bioFactorDelta, { color: (f.score ?? 0) >= 75 ? t.accent : t.warn }]}>
+                      {f.score !== null ? `${f.score}/100` : 'No data'}
+                    </Text>
+                  </View>
+                </View>
+              ))}
+            </View>
+
+            {/* Dr. Nutri Sleep & Recovery Coach */}
+            <View style={styles.card}>
+              <View style={styles.cardHeaderRow}>
+                <Text style={styles.kpiTitle}>Dr. Nutri Recovery Coach</Text>
+                <TouchableOpacity style={styles.bioAiBtn} onPress={handleGenerateSleepAiPlan} disabled={loadingSleepAi}>
+                  <Text style={styles.bioAiBtnText}>{loadingSleepAi ? 'Analyzing...' : (aiSleepPlan ? '↻ Refresh' : '✨ Recovery Plan')}</Text>
+                </TouchableOpacity>
+              </View>
+              {loadingSleepAi ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10 }}>
+                  <ActivityIndicator size="small" color={t.accent} />
+                  <Text style={{ fontSize: 12, color: t.textMuted }}>Evaluating sleep, HRV, and deficit strain...</Text>
+                </View>
+              ) : aiSleepPlan ? (
+                <Text style={{ fontSize: 13, color: t.textSecondary, lineHeight: 20, marginTop: 8 }}>{aiSleepPlan}</Text>
+              ) : (
+                <Text style={{ fontSize: 12, color: t.textSubtle, marginTop: 6, fontStyle: 'italic' }}>
+                  Tap "✨ Recovery Plan" for training and nutrition adjustments matched to your recovery score.
+                </Text>
+              )}
+            </View>
+
+            <View style={{ height: 30 }} />
+          </ScrollView>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
+      </Modal>
+
       <View style={{ height: 40 }} />
     </ScrollView>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f8fafc', padding: 16 },
+const createStyles = (t) => StyleSheet.create({
+  container: { flex: 1, backgroundColor: t.bg, padding: 16 },
 
-  bioCard: { backgroundColor: '#ffffff', borderRadius: 18, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: '#cbd5e1' },
+  bioCard: { backgroundColor: t.card, borderRadius: 18, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: t.border },
   bioTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  bioEyebrow: { fontSize: 10, fontWeight: '800', color: '#64748b', letterSpacing: 1 },
-  bioBigAge: { fontSize: 34, fontWeight: '800', color: '#0f172a' },
-  bioAgeUnit: { fontSize: 14, fontWeight: '700', color: '#64748b' },
+  bioEyebrow: { fontSize: 10, fontWeight: '800', color: t.textMuted, letterSpacing: 1 },
+  bioBigAge: { fontSize: 34, fontWeight: '800', color: t.text },
+  bioAgeUnit: { fontSize: 14, fontWeight: '700', color: t.textMuted },
   bioGapBadge: { alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 16, marginTop: 4 },
   bioGapText: { fontSize: 11, fontWeight: '800' },
-  chronoBox: { alignItems: 'center', backgroundColor: '#f8fafc', borderRadius: 14, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1, borderColor: '#e2e8f0' },
-  chronoLabel: { fontSize: 9, fontWeight: '800', color: '#64748b' },
-  chronoVal: { fontSize: 20, fontWeight: '800', color: '#0f172a', marginVertical: 2 },
+  chronoBox: { alignItems: 'center', backgroundColor: t.cardAlt, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1, borderColor: t.border },
+  chronoLabel: { fontSize: 9, fontWeight: '800', color: t.textMuted },
+  chronoVal: { fontSize: 20, fontWeight: '800', color: t.text, marginVertical: 2 },
   ageStepRow: { flexDirection: 'row', gap: 6, marginTop: 2 },
-  ageStepBtn: { backgroundColor: '#e2e8f0', paddingHorizontal: 9, paddingVertical: 2, borderRadius: 6 },
-  ageStepBtnText: { fontSize: 13, fontWeight: '800', color: '#0f172a' },
+  ageStepBtn: { backgroundColor: t.cardSoft, paddingHorizontal: 9, paddingVertical: 2, borderRadius: 6 },
+  ageStepBtnText: { fontSize: 13, fontWeight: '800', color: t.text },
   bioMiniChips: { flexDirection: 'row', gap: 8, marginTop: 14 },
-  bioMiniChip: { flex: 1, backgroundColor: '#f8fafc', borderRadius: 10, paddingVertical: 8, paddingHorizontal: 8, alignItems: 'center', borderWidth: 1, borderColor: '#e2e8f0' },
-  bioMiniLabel: { fontSize: 10, fontWeight: '700', color: '#64748b' },
+  bioMiniChip: { flex: 1, backgroundColor: t.cardAlt, borderRadius: 10, paddingVertical: 8, paddingHorizontal: 8, alignItems: 'center', borderWidth: 1, borderColor: t.border },
+  bioMiniLabel: { fontSize: 10, fontWeight: '700', color: t.textMuted },
   bioMiniDelta: { fontSize: 13, fontWeight: '800', marginTop: 2 },
-  bioBtn: { marginTop: 12, backgroundColor: '#0f172a', borderRadius: 12, paddingVertical: 11, alignItems: 'center' },
-  bioBtnText: { color: '#ffffff', fontSize: 12, fontWeight: '800' },
+  bioBtn: { marginTop: 12, backgroundColor: t.primaryBtn, borderRadius: 12, paddingVertical: 11, alignItems: 'center' },
+  bioBtnText: { color: t.primaryBtnText, fontSize: 12, fontWeight: '800' },
 
-  bioModalSafe: { flex: 1, backgroundColor: '#f8fafc' },
+  bioModalSafe: { flex: 1, backgroundColor: t.bg },
   bioModalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14 },
-  bioModalTitle: { fontSize: 20, fontWeight: '800', color: '#0f172a' },
-  bioModalSub: { fontSize: 12, color: '#64748b', marginTop: 2 },
-  bioModalClose: { backgroundColor: '#e2e8f0', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10 },
-  bioModalCloseText: { fontSize: 12, fontWeight: '800', color: '#0f172a' },
-  bioFactorRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
-  bioFactorName: { fontSize: 13, fontWeight: '700', color: '#1e293b' },
-  bioFactorDetail: { fontSize: 11, color: '#64748b', marginTop: 2 },
+  bioModalTitle: { fontSize: 20, fontWeight: '800', color: t.text },
+  bioModalSub: { fontSize: 12, color: t.textMuted, marginTop: 2 },
+  bioModalClose: { backgroundColor: t.cardSoft, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10 },
+  bioModalCloseText: { fontSize: 12, fontWeight: '800', color: t.text },
+  bioFactorRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: t.border },
+  bioFactorName: { fontSize: 13, fontWeight: '700', color: t.text },
+  bioFactorDetail: { fontSize: 11, color: t.textMuted, marginTop: 2 },
   bioFactorBadge: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10 },
   bioFactorDelta: { fontSize: 12, fontWeight: '800' },
-  bioAiBtn: { backgroundColor: '#059669', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10 },
+  bioAiBtn: { backgroundColor: t.accent, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10 },
   bioAiBtnText: { color: '#ffffff', fontSize: 12, fontWeight: '800' },
-  bioDisclaimer: { fontSize: 11, color: '#94a3b8', textAlign: 'center', marginTop: 6, lineHeight: 16 },
-  scoreCard: { backgroundColor: '#ffffff', borderRadius: 18, padding: 20, alignItems: 'center', marginBottom: 14, borderWidth: 1, borderColor: '#e2e8f0' },
+  bioDisclaimer: { fontSize: 11, color: t.textSubtle, textAlign: 'center', marginTop: 6, lineHeight: 16 },
+  scoreCard: { backgroundColor: t.card, borderRadius: 18, padding: 20, alignItems: 'center', marginBottom: 14, borderWidth: 1, borderColor: t.border },
   badge: { width: 74, height: 74, borderRadius: 20, justifyContent: 'center', alignItems: 'center', marginBottom: 10 },
   badgeScore: { fontSize: 26, fontWeight: '800', color: '#fff' },
   badgeGrade: { fontSize: 9, fontWeight: '800', color: '#fff', letterSpacing: 0.5, marginTop: 1 },
-  title: { fontSize: 18, fontWeight: '800', color: '#0f172a' },
-  sub: { fontSize: 12, color: '#64748b', textAlign: 'center', marginTop: 4, lineHeight: 18 },
+  title: { fontSize: 18, fontWeight: '800', color: t.text },
+  sub: { fontSize: 12, color: t.textMuted, textAlign: 'center', marginTop: 4, lineHeight: 18 },
 
-  stepsHeroCard: { backgroundColor: '#0c1d31', borderRadius: 18, padding: 16, marginBottom: 14 },
-  stepsEyebrow: { fontSize: 10, fontWeight: '800', color: '#94a3b8', letterSpacing: 1 },
-  stepsBigVal: { fontSize: 30, fontWeight: '800', color: '#ffffff' },
-  stepsGoalUnit: { fontSize: 14, fontWeight: '700', color: '#94a3b8' },
-  syncPill: { backgroundColor: 'rgba(255, 255, 255, 0.12)', paddingHorizontal: 11, paddingVertical: 6, borderRadius: 20 },
-  syncPillText: { fontSize: 11, fontWeight: '800', color: '#fda4af' },
-  darkTrackBg: { height: 9, backgroundColor: 'rgba(255,255,255,0.12)', borderRadius: 5, overflow: 'hidden', marginTop: 12 },
-  darkTrackFill: { height: '100%', backgroundColor: '#38bdf8', borderRadius: 5 },
+  stepsHeroCard: { backgroundColor: t.heroCard, borderRadius: 18, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: t.heroBorder },
+  stepsEyebrow: { fontSize: 10, fontWeight: '800', color: t.heroMuted, letterSpacing: 1 },
+  stepsBigVal: { fontSize: 30, fontWeight: '800', color: t.heroText },
+  stepsGoalUnit: { fontSize: 14, fontWeight: '700', color: t.heroMuted },
+  syncPill: { backgroundColor: t.roseTint, paddingHorizontal: 11, paddingVertical: 6, borderRadius: 20 },
+  syncPillText: { fontSize: 11, fontWeight: '800', color: t.roseText },
+  darkTrackBg: { height: 9, backgroundColor: t.heroTrack, borderRadius: 5, overflow: 'hidden', marginTop: 12 },
+  darkTrackFill: { height: '100%', backgroundColor: t.info, borderRadius: 5 },
   stepsMetaRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 },
-  stepsMetaText: { fontSize: 11, color: '#cbd5e1', fontWeight: '600' },
+  stepsMetaText: { fontSize: 11, color: t.heroSub, fontWeight: '600' },
   goalPresetRow: { flexDirection: 'row', gap: 4 },
-  goalChip: { backgroundColor: 'rgba(255,255,255,0.08)', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
-  goalChipActive: { backgroundColor: '#0284c7' },
-  goalChipText: { fontSize: 10, fontWeight: '700', color: '#94a3b8' },
+  goalChip: { backgroundColor: t.heroChipBg, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
+  goalChipActive: { backgroundColor: t.info },
+  goalChipText: { fontSize: 10, fontWeight: '700', color: t.heroMuted },
   goalChipTextActive: { color: '#ffffff' },
-  activityPillStrip: { flexDirection: 'row', alignItems: 'center', marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.1)' },
+  activityPillStrip: { flexDirection: 'row', alignItems: 'center', marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: t.border },
   activityCell: { flex: 1, alignItems: 'center' },
-  activityDivider: { width: 1, height: 22, backgroundColor: 'rgba(255,255,255,0.12)' },
-  activityLabel: { fontSize: 9, fontWeight: '700', color: '#94a3b8', letterSpacing: 0.5 },
-  activityVal: { fontSize: 13, fontWeight: '800', color: '#ffffff', marginTop: 2 },
-  stepNoticeText: { fontSize: 11, color: '#6ee7b7', marginTop: 8, fontWeight: '600', textAlign: 'center' },
+  activityDivider: { width: 1, height: 22, backgroundColor: t.border },
+  activityLabel: { fontSize: 9, fontWeight: '700', color: t.heroMuted, letterSpacing: 0.5 },
+  activityVal: { fontSize: 13, fontWeight: '800', color: t.heroText, marginTop: 2 },
+  stepNoticeText: { fontSize: 11, color: t.accent, marginTop: 8, fontWeight: '600', textAlign: 'center' },
 
-  selectedStepSub: { fontSize: 12, color: '#64748b', marginTop: 2 },
-  goalsHitBadge: { backgroundColor: '#ecfdf5', color: '#059669', fontSize: 11, fontWeight: '800', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10 },
+  selectedStepSub: { fontSize: 12, color: t.textMuted, marginTop: 2 },
+  goalsHitBadge: { backgroundColor: t.accentTint, color: t.accent, fontSize: 11, fontWeight: '800', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10 },
   stepChartArea: { height: 140, position: 'relative', justifyContent: 'flex-end', marginTop: 12 },
-  stepGoalLine: { position: 'absolute', left: 0, right: 0, borderBottomWidth: 1, borderStyle: 'dashed', borderColor: '#10b981', zIndex: 1 },
-  stepGoalTag: { alignSelf: 'flex-end', fontSize: 9, fontWeight: '800', color: '#059669', backgroundColor: '#ecfdf5', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, marginBottom: 2 },
+  stepGoalLine: { position: 'absolute', left: 0, right: 0, borderBottomWidth: 1, borderStyle: 'dashed', borderColor: t.accentBright, zIndex: 1 },
+  stepGoalTag: { alignSelf: 'flex-end', fontSize: 9, fontWeight: '800', color: t.accent, backgroundColor: t.accentTint, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, marginBottom: 2 },
   stepBarsRow: { flexDirection: 'row', alignItems: 'flex-end', height: 122, gap: 6, zIndex: 2 },
   stepBarCol: { flex: 1, alignItems: 'center', height: '100%', justifyContent: 'flex-end' },
-  stepBarTopVal: { fontSize: 9, fontWeight: '700', color: '#64748b', marginBottom: 4 },
-  stepBarTrack: { width: '68%', maxWidth: 24, height: 84, backgroundColor: '#f1f5f9', borderRadius: 6, justifyContent: 'flex-end', overflow: 'hidden' },
-  stepBarFill: { width: '100%', backgroundColor: '#94a3b8', borderRadius: 6 },
-  stepBarDay: { fontSize: 10, fontWeight: '600', color: '#94a3b8', marginTop: 4 },
+  stepBarTopVal: { fontSize: 9, fontWeight: '700', color: t.textMuted, marginBottom: 4 },
+  stepBarTrack: { width: '68%', maxWidth: 24, height: 84, backgroundColor: t.cardSoft, borderRadius: 6, justifyContent: 'flex-end', overflow: 'hidden' },
+  stepBarFill: { width: '100%', backgroundColor: t.textSubtle, borderRadius: 6 },
+  stepBarDay: { fontSize: 10, fontWeight: '600', color: t.textSubtle, marginTop: 4 },
 
-  card: { backgroundColor: '#fff', borderRadius: 14, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: '#e2e8f0' },
+  card: { backgroundColor: t.card, borderRadius: 14, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: t.border },
   cardHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  kpiTitle: { fontSize: 14, fontWeight: '700', color: '#1e293b' },
-  kpiValue: { fontSize: 12, fontWeight: '700', color: '#475569' },
-  progressBarBg: { height: 8, backgroundColor: '#f1f5f9', borderRadius: 4, marginVertical: 8, overflow: 'hidden' },
+  kpiTitle: { fontSize: 14, fontWeight: '700', color: t.text },
+  kpiValue: { fontSize: 12, fontWeight: '700', color: t.textMuted },
+  progressBarBg: { height: 8, backgroundColor: t.cardSoft, borderRadius: 4, marginVertical: 8, overflow: 'hidden' },
   progressBarFill: { height: '100%', borderRadius: 4 },
-  kpiDesc: { fontSize: 12, color: '#64748b' },
-  macroSplitRow: { flexDirection: 'row', justifyContent: 'space-around', marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#f1f5f9' },
+  kpiDesc: { fontSize: 12, color: t.textMuted },
+  macroSplitRow: { flexDirection: 'row', justifyContent: 'space-around', marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: t.border },
   macroCol: { alignItems: 'center' },
-  macroColVal: { fontSize: 16, fontWeight: '800', color: '#0f172a' },
-  macroColLabel: { fontSize: 11, color: '#64748b', marginTop: 2 },
+  macroColVal: { fontSize: 16, fontWeight: '800', color: t.text },
+  macroColLabel: { fontSize: 11, color: t.textMuted, marginTop: 2 },
 
-  deficitHeroCard: { backgroundColor: '#0f172a', borderRadius: 18, padding: 16, marginBottom: 14 },
-  deficitEyebrow: { fontSize: 10, fontWeight: '800', color: '#94a3b8', letterSpacing: 1 },
-  deficitBigVal: { fontSize: 32, fontWeight: '800', color: '#6ee7b7' },
-  deficitUnit: { fontSize: 13, fontWeight: '700', color: '#cbd5e1' },
+  deficitHeroCard: { backgroundColor: t.heroCard, borderRadius: 18, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: t.heroBorder },
+  deficitEyebrow: { fontSize: 10, fontWeight: '800', color: t.heroMuted, letterSpacing: 1 },
+  deficitBigVal: { fontSize: 32, fontWeight: '800', color: t.accent },
+  deficitUnit: { fontSize: 13, fontWeight: '700', color: t.heroSub },
   windowSwitchRow: { flexDirection: 'row', gap: 4 },
-  windowChip: { backgroundColor: 'rgba(255,255,255,0.08)', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 },
-  windowChipActive: { backgroundColor: '#059669' },
-  windowChipText: { fontSize: 10, fontWeight: '800', color: '#94a3b8' },
+  windowChip: { backgroundColor: t.heroChipBg, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 },
+  windowChipActive: { backgroundColor: t.accent },
+  windowChipText: { fontSize: 10, fontWeight: '800', color: t.heroMuted },
   windowChipTextActive: { color: '#ffffff' },
-  deficitKpiRow: { flexDirection: 'row', alignItems: 'center', marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.1)' },
+  deficitKpiRow: { flexDirection: 'row', alignItems: 'center', marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: t.border },
   deficitKpiCell: { flex: 1, alignItems: 'center' },
-  deficitKpiLabel: { fontSize: 9, fontWeight: '700', color: '#94a3b8', letterSpacing: 0.4 },
-  deficitKpiVal: { fontSize: 12, fontWeight: '800', color: '#ffffff', marginTop: 3 },
-  deficitSubBanner: { backgroundColor: 'rgba(255,255,255,0.06)', borderRadius: 10, paddingVertical: 7, paddingHorizontal: 10, marginTop: 12, alignItems: 'center' },
-  deficitSubText: { fontSize: 11, color: '#cbd5e1', fontWeight: '600' },
-  deficitCtaBtn: { marginTop: 12, backgroundColor: '#059669', borderRadius: 12, paddingVertical: 11, alignItems: 'center' },
+  deficitKpiLabel: { fontSize: 9, fontWeight: '700', color: t.heroMuted, letterSpacing: 0.4 },
+  deficitKpiVal: { fontSize: 12, fontWeight: '800', color: t.heroText, marginTop: 3 },
+  deficitSubBanner: { backgroundColor: t.heroChipBg, borderRadius: 10, paddingVertical: 7, paddingHorizontal: 10, marginTop: 12, alignItems: 'center' },
+  deficitSubText: { fontSize: 11, color: t.heroSub, fontWeight: '600' },
+  deficitCtaBtn: { marginTop: 12, backgroundColor: t.accent, borderRadius: 12, paddingVertical: 11, alignItems: 'center' },
   deficitCtaText: { color: '#ffffff', fontSize: 12, fontWeight: '800' },
 
   deficitChartBox: { height: 140, position: 'relative', justifyContent: 'center', marginTop: 12 },
-  deficitZeroLine: { position: 'absolute', left: 0, right: 0, top: '50%', height: 1, backgroundColor: '#cbd5e1', zIndex: 1 },
+  deficitZeroLine: { position: 'absolute', left: 0, right: 0, top: '50%', height: 1, backgroundColor: t.borderStrong, zIndex: 1 },
   deficitBarsRow: { flexDirection: 'row', alignItems: 'center', height: 124, gap: 3, zIndex: 2 },
   deficitBarCol: { flex: 1, height: '100%', alignItems: 'center', justifyContent: 'flex-end' },
   deficitBarArea: { width: '100%', flex: 1, position: 'relative', alignItems: 'center', justifyContent: 'center' },
   deficitBar: { position: 'absolute', width: '76%', maxWidth: 20, borderRadius: 4, opacity: 0.9 },
-  deficitBarPos: { backgroundColor: '#10b981' },
-  deficitBarNeg: { backgroundColor: '#ef4444' },
-  deficitEmptyDot: { width: 4, height: 4, borderRadius: 2, backgroundColor: '#cbd5e1' },
-  deficitLegendRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#f1f5f9' },
+  deficitBarPos: { backgroundColor: t.accentBright },
+  deficitBarNeg: { backgroundColor: t.danger },
+  deficitEmptyDot: { width: 4, height: 4, borderRadius: 2, backgroundColor: t.borderStrong },
+  deficitLegendRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: t.border },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   legendDot: { width: 8, height: 8, borderRadius: 4 },
-  legendText: { fontSize: 11, color: '#64748b', fontWeight: '600' },
-  deficitStatRight: { fontSize: 13, fontWeight: '800', color: '#0f172a' },
-  tdeeInput: { flex: 1, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, fontSize: 14, fontWeight: '700', color: '#0f172a' },
+  legendText: { fontSize: 11, color: t.textMuted, fontWeight: '600' },
+  deficitStatRight: { fontSize: 13, fontWeight: '800', color: t.text },
+  tdeeInput: { flex: 1, backgroundColor: t.inputBg, borderWidth: 1, borderColor: t.borderStrong, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, fontSize: 14, fontWeight: '700', color: t.inputText },
 
   wlCompareRow: { flexDirection: 'row', gap: 10, marginTop: 10 },
-  wlCompareBox: { flex: 1, backgroundColor: '#ecfdf5', borderWidth: 1, borderColor: '#a7f3d0', borderRadius: 12, padding: 12 },
-  wlCompareEyebrow: { fontSize: 9, fontWeight: '800', color: '#64748b', letterSpacing: 0.5 },
+  wlCompareBox: { flex: 1, backgroundColor: t.accentTint, borderWidth: 1, borderColor: t.accentBorder, borderRadius: 12, padding: 12 },
+  wlCompareEyebrow: { fontSize: 9, fontWeight: '800', color: t.textMuted, letterSpacing: 0.5 },
   wlCompareVal: { fontSize: 20, fontWeight: '800', marginTop: 3 },
-  wlCompareSub: { fontSize: 10, fontWeight: '600', color: '#475569', marginTop: 2 },
+  wlCompareSub: { fontSize: 10, fontWeight: '600', color: t.textSecondary, marginTop: 2 },
 
-  dietCard: { backgroundColor: '#ffffff', borderRadius: 18, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: '#e2e8f0' },
-  dietTitle: { fontSize: 15, fontWeight: '800', color: '#0f172a', marginTop: 2 },
-  dietModeRow: { flexDirection: 'row', gap: 4, backgroundColor: '#f1f5f9', borderRadius: 10, padding: 3 },
+  dietCard: { backgroundColor: t.card, borderRadius: 18, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: t.border },
+  dietTitle: { fontSize: 15, fontWeight: '800', color: t.text, marginTop: 2 },
+  dietModeRow: { flexDirection: 'row', gap: 4, backgroundColor: t.cardSoft, borderRadius: 10, padding: 3 },
   dietModeChip: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8 },
-  dietModeChipActive: { backgroundColor: '#ffffff' },
-  dietModeText: { fontSize: 11, fontWeight: '700', color: '#64748b' },
-  dietModeTextActive: { color: '#059669', fontWeight: '800' },
+  dietModeChipActive: { backgroundColor: t.card },
+  dietModeText: { fontSize: 11, fontWeight: '700', color: t.textMuted },
+  dietModeTextActive: { color: t.accent, fontWeight: '800' },
   dietHeroRow: { flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 14 },
   dietMiniPillarRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  dietMiniPillarLabel: { width: 66, fontSize: 11, fontWeight: '700', color: '#334155' },
-  dietMiniBarBg: { flex: 1, height: 7, backgroundColor: '#f1f5f9', borderRadius: 4, overflow: 'hidden' },
+  dietMiniPillarLabel: { width: 66, fontSize: 11, fontWeight: '700', color: t.textSecondary },
+  dietMiniBarBg: { flex: 1, height: 7, backgroundColor: t.cardSoft, borderRadius: 4, overflow: 'hidden' },
   dietMiniBarFill: { height: '100%', borderRadius: 4 },
-  dietMiniPillarPts: { width: 34, textAlign: 'right', fontSize: 11, fontWeight: '800', color: '#0f172a' },
-  dietModalBtn: { marginTop: 14, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 12, paddingVertical: 10, alignItems: 'center' },
-  dietModalBtnText: { fontSize: 12, fontWeight: '800', color: '#0f172a' },
+  dietMiniPillarPts: { width: 34, textAlign: 'right', fontSize: 11, fontWeight: '800', color: t.text },
+  dietModalBtn: { marginTop: 14, backgroundColor: t.cardAlt, borderWidth: 1, borderColor: t.border, borderRadius: 12, paddingVertical: 10, alignItems: 'center' },
+  dietModalBtnText: { fontSize: 12, fontWeight: '800', color: t.text },
   dietWeekStrip: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 12 },
   dietWeekCol: { alignItems: 'center', flex: 1 },
   dietWeekPill: { width: 34, height: 34, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
   dietWeekGrade: { fontSize: 12, fontWeight: '800', color: '#ffffff' },
-  dietWeekScore: { fontSize: 10, fontWeight: '800', color: '#0f172a', marginTop: 4 },
-  dietWeekDay: { fontSize: 10, fontWeight: '600', color: '#94a3b8', marginTop: 1 }
+  dietWeekScore: { fontSize: 10, fontWeight: '800', color: t.text, marginTop: 4 },
+  dietWeekDay: { fontSize: 10, fontWeight: '600', color: t.textSubtle, marginTop: 1 },
+
+  sleepHeroCard: { backgroundColor: t.heroCard, borderRadius: 18, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: t.heroBorder },
+  sleepSubtitle: { fontSize: 12, marginTop: 4, lineHeight: 17 },
+  sleepDualRow: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  sleepDualBox: { flex: 1, borderRadius: 14, padding: 12, borderWidth: 1 },
+  sleepBoxEyebrow: { fontSize: 9, fontWeight: '800', letterSpacing: 0.6 },
+  sleepBigNum: { fontSize: 28, fontWeight: '800' },
+  sleepUnit: { fontSize: 12, fontWeight: '700' },
+  sleepBoxSub: { fontSize: 11, fontWeight: '600', marginTop: 3 },
+  sleepStepBtn: { backgroundColor: t.cardSoft, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10 },
+  sleepStepText: { fontSize: 13, fontWeight: '800', color: t.text },
+  sleepHoursBox: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: t.inputBg, borderRadius: 10, borderWidth: 1, borderColor: t.borderStrong, paddingVertical: 8, paddingHorizontal: 10, gap: 4 },
+  sleepHoursInput: { fontSize: 18, fontWeight: '800', color: t.inputText, textAlign: 'center', minWidth: 48 },
+  sleepStarChip: { backgroundColor: t.cardAlt, borderWidth: 1, borderColor: t.border, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 }
 });

@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { StyleSheet, Text, View, ScrollView, TextInput, TouchableOpacity, Switch, KeyboardAvoidingView, Platform } from 'react-native';
 import { useHeaderHeight } from '@react-navigation/elements';
 import { DEFAULT_USDA_KEY } from '../services/usdaFoodApi';
 import { getLocalTodayStr } from '../utils/dateUtils';
 import { detectAIProvider, getAIProviderLabel } from '../services/aiCoach';
+import { useAppTheme } from '../theme/useAppTheme';
 import {
   getAppleHealthAvailability,
   connectAppleHealth,
@@ -27,7 +28,20 @@ const GOALS = [
 ];
 
 export default function SettingsScreen({ appState, saveState }) {
+  const t = useAppTheme();
+  const styles = useMemo(() => createStyles(t), [t]);
   const userProfile = appState?.userProfile || {};
+  const themeMode = userProfile.themeMode || 'system';
+
+  const handleSetThemeMode = (mode) => {
+    saveState({
+      ...appState,
+      userProfile: {
+        ...userProfile,
+        themeMode: mode
+      }
+    });
+  };
 
   const [usdaApiKey, setUsdaApiKey] = useState(
     (userProfile.usdaApiKey && userProfile.usdaApiKey !== 'DEMO_KEY')
@@ -52,7 +66,27 @@ export default function SettingsScreen({ appState, saveState }) {
   const [waterTarget, setWaterTarget] = useState(String(userProfile.waterTarget || 2500));
   const [fiberTarget, setFiberTarget] = useState(String(userProfile.fiberTarget || 28));
   const [sodiumLimit, setSodiumLimit] = useState(String(userProfile.sodiumLimit || 2300));
+  const [carbsPct, setCarbsPct] = useState(String(userProfile.macroRatios?.carbs ?? 40));
+  const [proteinPct, setProteinPct] = useState(String(userProfile.macroRatios?.protein ?? 40));
+  const [fatPct, setFatPct] = useState(String(userProfile.macroRatios?.fat ?? 20));
   const [savedSuccess, setSavedSuccess] = useState(false);
+
+  useEffect(() => {
+    setCarbsPct(String(userProfile.macroRatios?.carbs ?? 40));
+    setProteinPct(String(userProfile.macroRatios?.protein ?? 40));
+    setFatPct(String(userProfile.macroRatios?.fat ?? 20));
+  }, [userProfile.macroRatios?.carbs, userProfile.macroRatios?.protein, userProfile.macroRatios?.fat]);
+
+  const carbsVal = parseInt(carbsPct, 10) || 0;
+  const proteinVal = parseInt(proteinPct, 10) || 0;
+  const fatVal = parseInt(fatPct, 10) || 0;
+  const macroTotalPct = carbsVal + proteinVal + fatVal;
+  const previewBudget = parseInt(budget, 10) || 2000;
+  const applyMacroPreset = (c, p, f) => {
+    setCarbsPct(String(c));
+    setProteinPct(String(p));
+    setFatPct(String(f));
+  };
   const headerHeight = useHeaderHeight();
 
   const healthAvailability = getAppleHealthAvailability();
@@ -181,9 +215,15 @@ export default function SettingsScreen({ appState, saveState }) {
         goalWeight: parseFloat(goalWeight) || 165,
         waterTarget: parseInt(waterTarget, 10) || 2500,
         fiberTarget: parseInt(fiberTarget, 10) || 28,
-        sodiumLimit: parseInt(sodiumLimit, 10) || 2300
+        sodiumLimit: parseInt(sodiumLimit, 10) || 2300,
+        macroRatios: macroTotalPct === 100
+          ? { carbs: carbsVal, protein: proteinVal, fat: fatVal }
+          : (userProfile.macroRatios || { carbs: 40, protein: 40, fat: 20 })
       }
     };
+    if (macroTotalPct !== 100) {
+      setHealthStatusMsg('Note: Macro % must total 100% to update your macro split.');
+    }
     saveState(updated);
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 3000);
@@ -202,6 +242,38 @@ export default function SettingsScreen({ appState, saveState }) {
         </View>
       )}
 
+      {/* System / Light / Dark Appearance Card */}
+      <View style={styles.card}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+          <Text style={styles.cardTitle}>Appearance</Text>
+          <View style={[styles.badgePill, { backgroundColor: t.accentTint }]}>
+            <Text style={{ fontSize: 10, fontWeight: '700', color: t.accent }}>
+              {t.isDark ? 'Dark Active' : 'Light Active'}
+            </Text>
+          </View>
+        </View>
+        <Text style={styles.cardDesc}>
+          Automatically matches your iPhone System Light or Dark mode, or override below.
+        </Text>
+        <View style={styles.tabRow}>
+          {[
+            { key: 'system', label: 'System (Auto)' },
+            { key: 'light', label: '☀️ Light' },
+            { key: 'dark', label: '🌙 Dark' }
+          ].map(opt => (
+            <TouchableOpacity
+              key={opt.key}
+              style={[styles.tabBtn, themeMode === opt.key && styles.tabBtnActive]}
+              onPress={() => handleSetThemeMode(opt.key)}
+            >
+              <Text style={[styles.tabBtnText, themeMode === opt.key && styles.tabBtnTextActive]}>
+                {opt.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      </View>
+
       {/* Apple Health Integration Card */}
       <View style={styles.card}>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
@@ -211,8 +283,8 @@ export default function SettingsScreen({ appState, saveState }) {
               styles.badgePill,
               {
                 backgroundColor: isHealthConnected
-                  ? '#ecfdf5'
-                  : (healthAvailability.supported ? '#eff6ff' : '#fffbeb')
+                  ? t.accentTint
+                  : (healthAvailability.supported ? t.infoTint : t.warnTint)
               }
             ]}
           >
@@ -221,8 +293,8 @@ export default function SettingsScreen({ appState, saveState }) {
                 fontSize: 10,
                 fontWeight: '700',
                 color: isHealthConnected
-                  ? '#059669'
-                  : (healthAvailability.supported ? '#2563eb' : '#b45309')
+                  ? t.accent
+                  : (healthAvailability.supported ? t.info : t.warn)
               }}
             >
               {isHealthConnected
@@ -236,25 +308,25 @@ export default function SettingsScreen({ appState, saveState }) {
         </Text>
 
         {!healthAvailability.supported && (
-          <Text style={{ fontSize: 11, color: '#b45309', backgroundColor: '#fffbeb', padding: 8, borderRadius: 8, marginTop: 4 }}>
+          <Text style={{ fontSize: 11, color: t.warn, backgroundColor: t.warnTint, padding: 8, borderRadius: 8, marginTop: 4 }}>
             {healthAvailability.message}
           </Text>
         )}
 
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
-          <Text style={{ fontSize: 12, fontWeight: '600', color: '#475569' }}>
+          <Text style={{ fontSize: 12, fontWeight: '600', color: t.textMuted }}>
             Auto-sync logged food, water & weight
           </Text>
           <Switch
             value={isHealthAutoSync}
             onValueChange={handleToggleHealthAutoSync}
-            trackColor={{ false: '#cbd5e1', true: '#6ee7b7' }}
-            thumbColor={isHealthAutoSync ? '#059669' : '#f8fafc'}
+            trackColor={{ false: t.borderStrong, true: t.accentBright }}
+            thumbColor={isHealthAutoSync ? t.accent : t.cardAlt}
           />
         </View>
 
         <TouchableOpacity
-          style={[styles.btn, { backgroundColor: isHealthConnected ? '#0284c7' : '#0f172a', marginTop: 12 }]}
+          style={[styles.btn, { backgroundColor: isHealthConnected ? t.info : t.primaryBtn, marginTop: 12 }]}
           onPress={handleAppleHealthConnectOrSync}
           disabled={healthBusy}
         >
@@ -266,7 +338,7 @@ export default function SettingsScreen({ appState, saveState }) {
         </TouchableOpacity>
 
         {!!healthStatusMsg && (
-          <Text style={{ fontSize: 11, color: isHealthConnected ? '#059669' : '#b45309', marginTop: 8, fontWeight: '600' }}>
+          <Text style={{ fontSize: 11, color: isHealthConnected ? t.accent : t.warn, marginTop: 8, fontWeight: '600' }}>
             {healthStatusMsg}
           </Text>
         )}
@@ -497,8 +569,50 @@ export default function SettingsScreen({ appState, saveState }) {
           </View>
         </View>
 
-        <TouchableOpacity style={styles.btn} onPress={handleSave}>
-          <Text style={styles.btnText}>Save Settings</Text>
+        <View style={styles.macroBoxSection}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+            <Text style={styles.inputLabel}>Macro Split (%)</Text>
+            <Text style={[styles.macroSumBadge, macroTotalPct === 100 ? styles.macroSumOk : styles.macroSumBad]}>
+              Total: {macroTotalPct}% {macroTotalPct === 100 ? '✓' : '(needs 100%)'}
+            </Text>
+          </View>
+
+          <View style={{ flexDirection: 'row', gap: 6, marginBottom: 8 }}>
+            <TouchableOpacity style={styles.macroPresetChip} onPress={() => applyMacroPreset(40, 40, 20)}>
+              <Text style={styles.macroPresetText}>40/40/20 High Protein</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.macroPresetChip} onPress={() => applyMacroPreset(45, 30, 25)}>
+              <Text style={styles.macroPresetText}>45/30/25 Balanced</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.macroPresetChip} onPress={() => applyMacroPreset(25, 40, 35)}>
+              <Text style={styles.macroPresetText}>25/40/35 Low Carb</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.macroFieldLabel}>Carbs % ({Math.round((previewBudget * (carbsVal / 100)) / 4)}g)</Text>
+              <TextInput style={styles.input} keyboardType="numeric" value={carbsPct} onChangeText={setCarbsPct} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.macroFieldLabel}>Protein % ({Math.round((previewBudget * (proteinVal / 100)) / 4)}g)</Text>
+              <TextInput style={styles.input} keyboardType="numeric" value={proteinPct} onChangeText={setProteinPct} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.macroFieldLabel}>Fat % ({Math.round((previewBudget * (fatVal / 100)) / 9)}g)</Text>
+              <TextInput style={styles.input} keyboardType="numeric" value={fatPct} onChangeText={setFatPct} />
+            </View>
+          </View>
+        </View>
+
+        <TouchableOpacity
+          style={[styles.btn, macroTotalPct !== 100 && { backgroundColor: '#94a3b8' }]}
+          onPress={handleSave}
+          disabled={macroTotalPct !== 100}
+        >
+          <Text style={styles.btnText}>
+            {macroTotalPct === 100 ? 'Save Settings' : 'Macro % Must Equal 100%'}
+          </Text>
         </TouchableOpacity>
       </View>
 
@@ -508,30 +622,37 @@ export default function SettingsScreen({ appState, saveState }) {
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f8fafc', padding: 16 },
-  successBanner: { backgroundColor: '#ecfdf5', padding: 12, borderRadius: 12, marginBottom: 14, borderWidth: 1, borderColor: '#a7f3d0' },
-  successText: { color: '#047857', fontWeight: '700', fontSize: 13, textAlign: 'center' },
-  card: { backgroundColor: '#fff', borderRadius: 16, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: '#e2e8f0' },
-  cardTitle: { fontSize: 14, fontWeight: '700', color: '#0f172a' },
-  cardDesc: { fontSize: 12, color: '#64748b', marginBottom: 6, lineHeight: 18, marginTop: 2 },
-  badgePill: { backgroundColor: '#f1f5f9', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 },
-  badgePillText: { fontSize: 10, fontWeight: '700', color: '#64748b' },
-  tabRow: { flexDirection: 'row', backgroundColor: '#f1f5f9', borderRadius: 10, padding: 2, marginTop: 4 },
+const createStyles = (t) => StyleSheet.create({
+  container: { flex: 1, backgroundColor: t.bg, padding: 16 },
+  successBanner: { backgroundColor: t.accentTint, padding: 12, borderRadius: 12, marginBottom: 14, borderWidth: 1, borderColor: t.accentBorder },
+  successText: { color: t.macroPTxt, fontWeight: '700', fontSize: 13, textAlign: 'center' },
+  card: { backgroundColor: t.card, borderRadius: 16, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: t.border },
+  cardTitle: { fontSize: 14, fontWeight: '700', color: t.text },
+  cardDesc: { fontSize: 12, color: t.textMuted, marginBottom: 6, lineHeight: 18, marginTop: 2 },
+  badgePill: { backgroundColor: t.cardSoft, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 },
+  badgePillText: { fontSize: 10, fontWeight: '700', color: t.textMuted },
+  tabRow: { flexDirection: 'row', backgroundColor: t.cardSoft, borderRadius: 10, padding: 2, marginTop: 4 },
   tabBtn: { flex: 1, paddingVertical: 8, alignItems: 'center', borderRadius: 8 },
-  tabBtnActive: { backgroundColor: '#059669' },
-  tabBtnText: { fontSize: 12, fontWeight: '700', color: '#64748b' },
+  tabBtnActive: { backgroundColor: t.accent },
+  tabBtnText: { fontSize: 12, fontWeight: '700', color: t.textMuted },
   tabBtnTextActive: { color: '#fff' },
-  choiceBtn: { padding: 9, borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#f8fafc', marginBottom: 4 },
-  choiceBtnActive: { borderColor: '#059669', backgroundColor: '#ecfdf5' },
-  choiceBtnText: { fontSize: 12, color: '#475569', fontWeight: '600' },
-  choiceBtnTextActive: { color: '#047857', fontWeight: '700' },
-  resultBox: { backgroundColor: '#f0fdf4', padding: 12, borderRadius: 12, marginTop: 12, borderWidth: 1, borderColor: '#bbf7d0' },
-  resultTitle: { fontSize: 13, fontWeight: '800', color: '#166534', marginBottom: 6 },
-  resultLine: { fontSize: 12, color: '#15803d', marginBottom: 2 },
-  inputLabel: { fontSize: 12, fontWeight: '700', color: '#475569', marginTop: 10, marginBottom: 4 },
-  input: { backgroundColor: '#f1f5f9', padding: 12, borderRadius: 10, fontSize: 14 },
-  keyIndicator: { fontSize: 11, color: '#059669', fontWeight: '700', marginTop: 6 },
-  btn: { backgroundColor: '#059669', paddingVertical: 12, borderRadius: 10, alignItems: 'center', marginTop: 16 },
-  btnText: { color: '#fff', fontWeight: '700', fontSize: 14 }
+  choiceBtn: { padding: 9, borderRadius: 8, borderWidth: 1, borderColor: t.border, backgroundColor: t.cardAlt, marginBottom: 4 },
+  choiceBtnActive: { borderColor: t.accent, backgroundColor: t.accentTint },
+  choiceBtnText: { fontSize: 12, color: t.textMuted, fontWeight: '600' },
+  choiceBtnTextActive: { color: t.macroPTxt, fontWeight: '700' },
+  resultBox: { backgroundColor: t.accentTint, padding: 12, borderRadius: 12, marginTop: 12, borderWidth: 1, borderColor: t.accentBorder },
+  resultTitle: { fontSize: 13, fontWeight: '800', color: t.macroPTxt, marginBottom: 6 },
+  resultLine: { fontSize: 12, color: t.accent, marginBottom: 2 },
+  inputLabel: { fontSize: 12, fontWeight: '700', color: t.textSecondary, marginTop: 10, marginBottom: 4 },
+  input: { backgroundColor: t.inputBg, color: t.inputText, padding: 12, borderRadius: 10, fontSize: 14 },
+  keyIndicator: { fontSize: 11, color: t.accent, fontWeight: '700', marginTop: 6 },
+  btn: { backgroundColor: t.accent, paddingVertical: 12, borderRadius: 10, alignItems: 'center', marginTop: 16 },
+  btnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  macroBoxSection: { marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: t.border },
+  macroSumBadge: { fontSize: 11, fontWeight: '800', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8 },
+  macroSumOk: { backgroundColor: t.accentTint, color: t.accent },
+  macroSumBad: { backgroundColor: t.dangerTint, color: t.danger },
+  macroPresetChip: { flex: 1, backgroundColor: t.cardAlt, borderWidth: 1, borderColor: t.border, borderRadius: 8, paddingVertical: 6, alignItems: 'center' },
+  macroPresetText: { fontSize: 10, fontWeight: '700', color: t.textSecondary, textAlign: 'center' },
+  macroFieldLabel: { fontSize: 10, fontWeight: '700', color: t.textMuted, marginBottom: 4 }
 });

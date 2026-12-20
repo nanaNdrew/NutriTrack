@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   StyleSheet,
   Text,
@@ -14,15 +14,19 @@ import {
   Keyboard
 } from 'react-native';
 import { useHeaderHeight } from '@react-navigation/elements';
-import { fetchAICoachReply, cleanAiMarkdown } from '../services/aiCoach';
+import { fetchAICoachReply, cleanAiMarkdown, parseMealTextWithAI } from '../services/aiCoach';
+import { computeDeficitAnalysis } from '../services/deficitAnalysis';
+import { computeDietQuality } from '../services/dietQuality';
+import { syncFoodToAppleHealth } from '../services/appleHealth';
 import { useLocalTodayStr } from '../utils/dateUtils';
+import { useAppTheme } from '../theme/useAppTheme';
 
 const WELCOME_MSG = {
   sender: 'ai',
   text: "Hello! I'm Dr. Nutri, your clinical AI Nutrition Coach. Ask me what to eat for dinner, high-protein snack ideas, or how to hit your macro targets today!"
 };
 
-function FormattedCoachMessage({ text, isUser }) {
+function FormattedCoachMessage({ text, isUser, styles }) {
   if (isUser) {
     return <Text style={[styles.msgText, styles.userText]}>{text}</Text>;
   }
@@ -96,6 +100,8 @@ function FormattedCoachMessage({ text, isUser }) {
 }
 
 export default function CoachScreen({ appState, saveState }) {
+  const t = useAppTheme();
+  const styles = useMemo(() => createStyles(t), [t]);
   const savedActive = Array.isArray(appState?.coachMessages) && appState.coachMessages.length > 0
     ? appState.coachMessages
     : [WELCOME_MSG];
@@ -104,6 +110,11 @@ export default function CoachScreen({ appState, saveState }) {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [logModalOpen, setLogModalOpen] = useState(false);
+  const [parsingSuggestion, setParsingSuggestion] = useState(false);
+  const [suggestedItems, setSuggestedItems] = useState([]);
+  const [targetLogMeal, setTargetLogMeal] = useState('dinner');
+  const [coachToast, setCoachToast] = useState('');
   const scrollViewRef = useRef();
   const headerHeight = useHeaderHeight();
 
@@ -157,6 +168,17 @@ export default function CoachScreen({ appState, saveState }) {
   const proteinTarget = Math.round((budget * ((userProfile.macroRatios?.protein || 30) / 100)) / 4);
   const proteinLeft = Math.max(0, proteinTarget - Math.round(protein));
 
+  const deficitContext = useMemo(() => computeDeficitAnalysis({
+    appState,
+    todayStr,
+    windowDays: 7
+  }), [appState, todayStr]);
+
+  const dietContext = useMemo(() => computeDietQuality({
+    appState,
+    todayStr
+  }), [appState, todayStr]);
+
   const persistMessages = (nextMsgs, nextSavedChats) => {
     setMessages(nextMsgs);
     if (!saveState) return;
@@ -169,19 +191,67 @@ export default function CoachScreen({ appState, saveState }) {
   };
 
   const buildSystemContext = () => {
+    const dqView = dietContext.today.hasData ? dietContext.today : dietContext.weekly;
+    const weakPillarTip = dqView.topBoosters?.[0] || 'Keep hitting protein & fiber goals';
+    const stepsToday = today.appleHealth?.steps || 0;
     return `You are Dr. Nutri, a board-certified clinical nutritionist and supportive dietitian.
 User Context:
-- Daily Calorie Budget: ${budget} kcal
-- Food Logged Today: ${foodCal} kcal
-- Exercise / Active Burn: ${burnCal} kcal
-- Remaining Calories: ${left} kcal
-- Current Weight: ${userProfile.weight || 174.5} lbs (Goal: ${userProfile.goalWeight || 165.0} lbs)
-- Macros Today: Carbs ${Math.round(carbs)}g, Protein ${Math.round(protein)}g / ${proteinTarget}g, Fat ${Math.round(fat)}g, Fiber ${Math.round(fiber)}g, Sodium ${Math.round(sodium)}mg.
+- Daily Calorie Budget: ${budget} kcal | Remaining Today: ${left} kcal
+- Food Logged Today: ${foodCal} kcal | Exercise / Active Burn: ${burnCal} kcal | Steps Today: ${stepsToday.toLocaleString()}
+- Current Weight: ${userProfile.weight || 174.5} lbs -> Goal: ${userProfile.goalWeight || 165.0} lbs
+- Macros Today: Carbs ${Math.round(carbs)}g, Protein ${Math.round(protein)}g / ${proteinTarget}g (${proteinLeft}g needed), Fat ${Math.round(fat)}g, Fiber ${Math.round(fiber)}g, Sodium ${Math.round(sodium)}mg.
+- 7-Day Calorie Deficit: Avg ${deficitContext.avgDailyDeficit} kcal/day | Weekday Avg ${deficitContext.weekdayAvgDeficit ?? 'N/A'} vs Weekend Avg ${deficitContext.weekendAvgDeficit ?? 'N/A'} | Est. Adaptive TDEE ${deficitContext.adaptiveTdee ?? deficitContext.estimatedTdee} kcal
+- Diet Quality: ${dqView.hasData ? `${dqView.score}/100 (${dqView.grade})` : 'Not scored today'} | Priority Booster: ${weakPillarTip}
 
 Formatting rules:
 - Write in clean, warm, human-friendly plain text.
 - Organize options using numbered items (1., 2., 3.) and clean bullet points (• ).
 - NEVER use markdown asterisks (** or *), hashtags (#), underscores (_), or code blocks.`;
+  };
+
+  const handleOpenLogSuggestion = async (aiText) => {
+    if (!aiText || parsingSuggestion) return;
+    const hr = new Date().getHours();
+    setTargetLogMeal(hr < 11 ? 'breakfast' : (hr < 15 ? 'lunch' : (hr < 20 ? 'dinner' : 'snacks')));
+    setParsingSuggestion(true);
+    setSuggestedItems([]);
+    setLogModalOpen(true);
+    try {
+      const { items } = await parseMealTextWithAI({
+        aiConfig: userProfile.aiConfig,
+        mealText: aiText
+      });
+      setSuggestedItems(items);
+    } finally {
+      setParsingSuggestion(false);
+    }
+  };
+
+  const handleConfirmLogSuggestion = () => {
+    if (!saveState || suggestedItems.length === 0) return;
+    const base = latestStateRef.current || appState || {};
+    const days = { ...(base.days || {}) };
+    const baseDay = days[todayStr] || {
+      water: 0,
+      meals: { breakfast: [], lunch: [], dinner: [], snacks: [] },
+      exercises: []
+    };
+    const nextMeals = { ...(baseDay.meals || {}) };
+    const curList = [...(nextMeals[targetLogMeal] || [])];
+    const entries = suggestedItems.map((item, idx) => ({
+      ...item,
+      id: `m_coach_${Date.now()}_${idx}`
+    }));
+    nextMeals[targetLogMeal] = [...curList, ...entries];
+    days[todayStr] = { ...baseDay, meals: nextMeals };
+    saveState({ ...base, days });
+    if (userProfile.appleHealth?.connected && userProfile.appleHealth?.autoSync !== false) {
+      entries.forEach(entry => { void syncFoodToAppleHealth(entry, todayStr); });
+    }
+    setLogModalOpen(false);
+    setSuggestedItems([]);
+    setCoachToast(`✓ Logged ${entries.length} item(s) to ${targetLogMeal}`);
+    setTimeout(() => setCoachToast(''), 2600);
   };
 
   const callLiveAI = async (query, history) => {
@@ -321,7 +391,7 @@ You have ${left} kcal remaining today with ${proteinLeft}g of protein still need
               <Text style={styles.toolBtnText}>Saved ({savedChats.length})</Text>
             </TouchableOpacity>
             <TouchableOpacity style={[styles.toolBtn, styles.toolBtnNew]} onPress={handleNewChat}>
-              <Text style={[styles.toolBtnText, { color: '#059669' }]}>+ New Chat</Text>
+              <Text style={[styles.toolBtnText, { color: t.accent }]}>+ New Chat</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -335,11 +405,27 @@ You have ${left} kcal remaining today with ${proteinLeft}g of protein still need
         keyboardDismissMode="interactive"
         onContentSizeChange={() => scrollViewRef.current?.scrollToEnd({ animated: true })}
       >
-        {messages.map((m, idx) => (
-          <View key={idx} style={[styles.bubble, m.sender === 'user' ? styles.userBubble : styles.aiBubble]}>
-            <FormattedCoachMessage text={m.text} isUser={m.sender === 'user'} />
+        {!!coachToast && (
+          <View style={styles.coachToastBanner}>
+            <Text style={styles.coachToastText}>{coachToast}</Text>
           </View>
-        ))}
+        )}
+        {messages.map((m, idx) => {
+          const canLogSuggestion = m.sender === 'ai' && idx > 0 && /kcal|calories|\b\d+g\b/i.test(m.text || '');
+          return (
+            <View key={idx} style={[styles.bubble, m.sender === 'user' ? styles.userBubble : styles.aiBubble]}>
+              <FormattedCoachMessage text={m.text} isUser={m.sender === 'user'} styles={styles} />
+              {canLogSuggestion && (
+                <TouchableOpacity
+                  style={styles.logSuggestBtn}
+                  onPress={() => handleOpenLogSuggestion(m.text)}
+                >
+                  <Text style={styles.logSuggestBtnText}>+ Log Suggestion to Diary</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          );
+        })}
         {loading && (
           <View style={[styles.bubble, styles.aiBubble, { flexDirection: 'row', alignItems: 'center', gap: 8 }]}>
             <ActivityIndicator size="small" color="#059669" />
@@ -366,7 +452,7 @@ You have ${left} kcal remaining today with ${proteinLeft}g of protein still need
         <TextInput
           style={styles.input}
           placeholder="Ask Dr. Nutri anything..."
-          placeholderTextColor="#94a3b8"
+          placeholderTextColor={t.placeholder}
           value={input}
           onChangeText={setInput}
           onFocus={() => setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), 120)}
@@ -424,54 +510,132 @@ You have ${left} kcal remaining today with ${proteinLeft}g of protein still need
           </ScrollView>
         </SafeAreaView>
       </Modal>
+
+      {/* Log AI Suggestion to Diary Modal */}
+      <Modal visible={logModalOpen} animationType="fade" transparent={true} onRequestClose={() => setLogModalOpen(false)}>
+        <View style={styles.logModalOverlay}>
+          <View style={styles.logModalSheet}>
+            <Text style={styles.modalTitle}>Log Suggestion to Diary</Text>
+            <View style={{ flexDirection: 'row', gap: 6, marginTop: 10, marginBottom: 12 }}>
+              {['breakfast', 'lunch', 'dinner', 'snacks'].map(meal => (
+                <TouchableOpacity
+                  key={meal}
+                  style={[styles.mealSelectChip, targetLogMeal === meal && styles.mealSelectChipActive]}
+                  onPress={() => setTargetLogMeal(meal)}
+                >
+                  <Text style={[styles.mealSelectText, targetLogMeal === meal && styles.mealSelectTextActive]}>
+                    {meal.charAt(0).toUpperCase() + meal.slice(1)}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {parsingSuggestion ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 20 }}>
+                <ActivityIndicator size="small" color={t.accent} />
+                <Text style={{ fontSize: 13, color: t.textMuted }}>Extracting food items & macros...</Text>
+              </View>
+            ) : suggestedItems.length === 0 ? (
+              <Text style={{ fontSize: 13, color: t.textMuted, paddingVertical: 14 }}>
+                No distinct food items detected in this message. Try asking for specific meal options first.
+              </Text>
+            ) : (
+              <ScrollView style={{ maxHeight: 240 }}>
+                {suggestedItems.map((item, i) => (
+                  <View key={item.id || i} style={styles.suggestPreviewRow}>
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: t.text }}>{item.name}</Text>
+                      <Text style={{ fontSize: 11, color: t.textMuted }}>
+                        {item.serving} • P {item.protein}g • C {item.carbs}g • F {item.fat}g
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: t.accent }}>{item.calories} kcal</Text>
+                  </View>
+                ))}
+              </ScrollView>
+            )}
+
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+              <TouchableOpacity
+                style={[styles.logModalBtn, { backgroundColor: t.cardSoft }]}
+                onPress={() => setLogModalOpen(false)}
+              >
+                <Text style={[styles.logModalBtnText, { color: t.textMuted }]}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.logModalBtn, { backgroundColor: suggestedItems.length > 0 ? t.accent : t.textSubtle }]}
+                onPress={handleConfirmLogSuggestion}
+                disabled={suggestedItems.length === 0 || parsingSuggestion}
+              >
+                <Text style={styles.logModalBtnText}>
+                  Add ({suggestedItems.length}) to {targetLogMeal.charAt(0).toUpperCase() + targetLogMeal.slice(1)}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f8fafc' },
-  topBanner: { backgroundColor: '#ecfdf5', paddingVertical: 8, paddingHorizontal: 14, borderBottomWidth: 1, borderBottomColor: '#d1fae5' },
-  bannerText: { fontSize: 11, color: '#047857', textAlign: 'center' },
+const createStyles = (t) => StyleSheet.create({
+  container: { flex: 1, backgroundColor: t.bg },
+  topBanner: { backgroundColor: t.accentTint, paddingVertical: 8, paddingHorizontal: 14, borderBottomWidth: 1, borderBottomColor: t.accentBorder },
+  bannerText: { fontSize: 11, color: t.macroPTxt, textAlign: 'center' },
   bannerBold: { fontWeight: '700' },
   chatToolbar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 },
-  savedStatusText: { fontSize: 10, fontWeight: '700', color: '#059669' },
-  toolBtn: { backgroundColor: '#ffffff', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10, borderWidth: 1, borderColor: '#a7f3d0' },
-  toolBtnNew: { backgroundColor: '#ffffff', borderColor: '#10b981' },
-  toolBtnText: { fontSize: 11, fontWeight: '800', color: '#0f172a' },
+  savedStatusText: { fontSize: 10, fontWeight: '700', color: t.accent },
+  toolBtn: { backgroundColor: t.card, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10, borderWidth: 1, borderColor: t.accentBorder },
+  toolBtnNew: { backgroundColor: t.card, borderColor: t.accentBright },
+  toolBtnText: { fontSize: 11, fontWeight: '800', color: t.text },
 
   stream: { flex: 1 },
   bubble: { maxWidth: '88%', padding: 13, borderRadius: 16, marginBottom: 10 },
-  aiBubble: { backgroundColor: '#ffffff', alignSelf: 'flex-start', borderWidth: 1, borderColor: '#e2e8f0' },
-  userBubble: { backgroundColor: '#059669', alignSelf: 'flex-end' },
+  aiBubble: { backgroundColor: t.card, alignSelf: 'flex-start', borderWidth: 1, borderColor: t.border },
+  userBubble: { backgroundColor: t.accent, alignSelf: 'flex-end' },
   msgText: { fontSize: 14, lineHeight: 20 },
-  aiText: { color: '#1e293b' },
+  aiText: { color: t.textSecondary },
   userText: { color: '#ffffff', fontWeight: '500' },
-  aiHeadingLine: { fontSize: 14, lineHeight: 20, fontWeight: '800', color: '#0f172a', marginTop: 4 },
+  aiHeadingLine: { fontSize: 14, lineHeight: 20, fontWeight: '800', color: t.text, marginTop: 4 },
   bulletRow: { flexDirection: 'row', alignItems: 'flex-start', paddingLeft: 6, gap: 6 },
-  bulletDot: { fontSize: 14, lineHeight: 20, color: '#059669', fontWeight: '800' },
-  labelBold: { fontWeight: '700', color: '#0f172a' },
+  bulletDot: { fontSize: 14, lineHeight: 20, color: t.accent, fontWeight: '800' },
+  labelBold: { fontWeight: '700', color: t.text },
 
   chipRow: { flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingBottom: 8, flexWrap: 'wrap' },
-  chip: { backgroundColor: '#ecfdf5', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, borderWidth: 1, borderColor: '#a7f3d0' },
-  chipText: { fontSize: 12, color: '#047857', fontWeight: '600' },
-  inputRow: { flexDirection: 'row', padding: 12, backgroundColor: '#ffffff', borderTopWidth: 1, borderTopColor: '#e2e8f0', gap: 8, alignItems: 'center' },
-  input: { flex: 1, backgroundColor: '#f1f5f9', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, fontSize: 14 },
-  sendBtn: { backgroundColor: '#059669', paddingHorizontal: 16, paddingVertical: 10, justifyContent: 'center', borderRadius: 12 },
-  sendBtnDisabled: { backgroundColor: '#94a3b8' },
+  chip: { backgroundColor: t.accentTint, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, borderWidth: 1, borderColor: t.accentBorder },
+  chipText: { fontSize: 12, color: t.macroPTxt, fontWeight: '600' },
+  inputRow: { flexDirection: 'row', padding: 12, backgroundColor: t.card, borderTopWidth: 1, borderTopColor: t.border, gap: 8, alignItems: 'center' },
+  input: { flex: 1, backgroundColor: t.inputBg, color: t.inputText, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, fontSize: 14 },
+  sendBtn: { backgroundColor: t.accent, paddingHorizontal: 16, paddingVertical: 10, justifyContent: 'center', borderRadius: 12 },
+  sendBtnDisabled: { backgroundColor: t.textSubtle },
   sendText: { color: '#ffffff', fontWeight: '700', fontSize: 14 },
 
-  modalSafe: { flex: 1, backgroundColor: '#f8fafc' },
+  modalSafe: { flex: 1, backgroundColor: t.bg },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16 },
-  modalTitle: { fontSize: 20, fontWeight: '800', color: '#0f172a' },
-  modalSub: { fontSize: 12, color: '#64748b', marginTop: 2 },
-  modalCloseBtn: { backgroundColor: '#e2e8f0', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10 },
-  modalCloseText: { fontSize: 12, fontWeight: '800', color: '#0f172a' },
-  emptySavedBox: { backgroundColor: '#ffffff', borderRadius: 16, padding: 20, marginTop: 10, borderWidth: 1, borderColor: '#e2e8f0' },
-  emptySavedTitle: { fontSize: 15, fontWeight: '800', color: '#0f172a', marginBottom: 6 },
-  emptySavedDesc: { fontSize: 13, color: '#64748b', lineHeight: 19 },
-  savedChatCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#ffffff', borderRadius: 14, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: '#e2e8f0' },
-  savedChatTitle: { fontSize: 14, fontWeight: '700', color: '#0f172a' },
-  savedChatMeta: { fontSize: 11, color: '#64748b', marginTop: 3 },
-  deleteChatBtn: { backgroundColor: '#fef2f2', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
-  deleteChatText: { fontSize: 11, fontWeight: '700', color: '#dc2626' }
+  modalTitle: { fontSize: 20, fontWeight: '800', color: t.text },
+  modalSub: { fontSize: 12, color: t.textMuted, marginTop: 2 },
+  modalCloseBtn: { backgroundColor: t.cardSoft, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10 },
+  modalCloseText: { fontSize: 12, fontWeight: '800', color: t.text },
+  emptySavedBox: { backgroundColor: t.card, borderRadius: 16, padding: 20, marginTop: 10, borderWidth: 1, borderColor: t.border },
+  emptySavedTitle: { fontSize: 15, fontWeight: '800', color: t.text, marginBottom: 6 },
+  emptySavedDesc: { fontSize: 13, color: t.textMuted, lineHeight: 19 },
+  savedChatCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: t.card, borderRadius: 14, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: t.border },
+  savedChatTitle: { fontSize: 14, fontWeight: '700', color: t.text },
+  savedChatMeta: { fontSize: 11, color: t.textMuted, marginTop: 3 },
+  deleteChatBtn: { backgroundColor: t.dangerTint, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
+  deleteChatText: { fontSize: 11, fontWeight: '700', color: t.danger },
+  coachToastBanner: { backgroundColor: t.accent, borderRadius: 12, paddingVertical: 8, paddingHorizontal: 12, marginBottom: 10 },
+  coachToastText: { color: '#ffffff', fontSize: 12, fontWeight: '800', textAlign: 'center' },
+  logSuggestBtn: { marginTop: 10, alignSelf: 'flex-start', backgroundColor: t.accentTint, borderWidth: 1, borderColor: t.accentBorder, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 },
+  logSuggestBtnText: { fontSize: 11, fontWeight: '800', color: t.accent },
+  logModalOverlay: { flex: 1, backgroundColor: t.overlay, justifyContent: 'center', padding: 20 },
+  logModalSheet: { backgroundColor: t.card, borderRadius: 18, padding: 18, borderWidth: 1, borderColor: t.border },
+  mealSelectChip: { flex: 1, backgroundColor: t.cardSoft, paddingVertical: 7, borderRadius: 10, alignItems: 'center' },
+  mealSelectChipActive: { backgroundColor: t.accent },
+  mealSelectText: { fontSize: 11, fontWeight: '700', color: t.textMuted },
+  mealSelectTextActive: { color: '#ffffff' },
+  suggestPreviewRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: t.border },
+  logModalBtn: { flex: 1, paddingVertical: 12, borderRadius: 10, alignItems: 'center' },
+  logModalBtnText: { color: '#ffffff', fontSize: 13, fontWeight: '800' }
 });

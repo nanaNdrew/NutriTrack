@@ -1,0 +1,11 @@
+"$schema" = "https://open-api.netlify.com/netlify.schema.json"
+
+[build]
+  command = "npx expo export --platform web"
+  publish = "dist"
+  environment = { NODE_VERSION = "22" }
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

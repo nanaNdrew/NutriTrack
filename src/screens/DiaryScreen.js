@@ -24,7 +24,9 @@ import {
   mergeAppleHealthData
 } from '../services/appleHealth';
 import { estimateBmrKcal } from '../services/deficitAnalysis';
+import { parseMealTextWithAI } from '../services/aiCoach';
 import { addLocalDaysStr, useLocalTodayStr } from '../utils/dateUtils';
+import { useAppTheme } from '../theme/useAppTheme';
 import PieChart from '../components/PieChart';
 import CalendarPickerModal from '../components/CalendarPickerModal';
 
@@ -53,6 +55,8 @@ function addDaysStr(dateStr, delta) {
 }
 
 export default function DiaryScreen({ appState, saveState }) {
+  const t = useAppTheme();
+  const styles = useMemo(() => createStyles(t), [t]);
   const todayStr = useLocalTodayStr();
   const [selectedDate, setSelectedDate] = useState(todayStr);
   const prevTodayRef = useRef(todayStr);
@@ -96,12 +100,32 @@ export default function DiaryScreen({ appState, saveState }) {
   const [exerciseCalories, setExerciseCalories] = useState('150');
 
   const [calendarOpen, setCalendarOpen] = useState(false);
+  const [diaryToast, setDiaryToast] = useState('');
+  const [editingTarget, setEditingTarget] = useState(null);
+  const [editName, setEditName] = useState('');
+  const [editServing, setEditServing] = useState('');
+  const [editCalories, setEditCalories] = useState('');
+  const [editProtein, setEditProtein] = useState('');
+  const [editCarbs, setEditCarbs] = useState('');
+  const [editFat, setEditFat] = useState('');
+  const [editScale, setEditScale] = useState(1);
+
+  const [aiMealText, setAiMealText] = useState('');
+  const [aiParsing, setAiParsing] = useState(false);
+  const [aiParsedItems, setAiParsedItems] = useState([]);
+  const [aiParseNotice, setAiParseNotice] = useState('');
+
   const [expandedMeals, setExpandedMeals] = useState({
     breakfast: false,
     lunch: false,
     dinner: false,
     snacks: false
   });
+
+  const showDiaryToast = (msg) => {
+    setDiaryToast(msg);
+    setTimeout(() => setDiaryToast(''), 2600);
+  };
 
   const toggleMealSection = (mealKey) => {
     setExpandedMeals(prev => ({ ...prev, [mealKey]: !prev[mealKey] }));
@@ -364,6 +388,146 @@ export default function DiaryScreen({ appState, saveState }) {
     saveState(updated);
   };
 
+  const openEditFood = (mealKey, index, item) => {
+    setEditingTarget({ mealKey, index, original: item });
+    setEditName(item.name || '');
+    setEditServing(item.serving || '1 serving');
+    setEditCalories(String(item.calories || 0));
+    setEditProtein(String(item.protein || 0));
+    setEditCarbs(String(item.carbs || 0));
+    setEditFat(String(item.fat || 0));
+    setEditScale(1);
+  };
+
+  const applyEditScale = (mult) => {
+    if (!editingTarget?.original) return;
+    const orig = editingTarget.original;
+    setEditScale(mult);
+    setEditCalories(String(Math.round((Number(orig.calories) || 0) * mult)));
+    setEditProtein(String(Math.round((Number(orig.protein) || 0) * mult * 10) / 10));
+    setEditCarbs(String(Math.round((Number(orig.carbs) || 0) * mult * 10) / 10));
+    setEditFat(String(Math.round((Number(orig.fat) || 0) * mult * 10) / 10));
+  };
+
+  const handleSaveEditedFood = () => {
+    if (!editingTarget) return;
+    const { mealKey, index, original } = editingTarget;
+    const updated = getEnsuredDayState(appState);
+    const list = updated.days[selectedDate].meals?.[mealKey] || [];
+    if (!list[index]) return;
+
+    list[index] = {
+      ...original,
+      name: editName.trim() || original.name,
+      serving: editServing.trim() || original.serving,
+      calories: Math.max(0, Math.round(parseFloat(editCalories) || 0)),
+      protein: Math.max(0, Math.round((parseFloat(editProtein) || 0) * 10) / 10),
+      carbs: Math.max(0, Math.round((parseFloat(editCarbs) || 0) * 10) / 10),
+      fat: Math.max(0, Math.round((parseFloat(editFat) || 0) * 10) / 10),
+      fiber: Math.round((Number(original.fiber) || 0) * editScale * 10) / 10,
+      sodium: Math.round((Number(original.sodium) || 0) * editScale)
+    };
+    saveState(updated);
+    setEditingTarget(null);
+    showDiaryToast('✓ Food entry updated');
+  };
+
+  const handleDeleteEditedFood = () => {
+    if (!editingTarget) return;
+    handleDeleteFood(editingTarget.mealKey, editingTarget.index);
+    setEditingTarget(null);
+  };
+
+  const favoriteMeals = Array.isArray(appState?.favoriteMeals) ? appState.favoriteMeals : [];
+
+  const handleSaveMealAsFavorite = (mealKey, title) => {
+    const items = dayData.meals?.[mealKey] || [];
+    if (items.length === 0) return;
+    const totalCal = Math.round(items.reduce((s, i) => s + (i.calories || 0), 0));
+    const combo = {
+      id: `fav_${Date.now()}`,
+      name: `${title} Combo (${items.length} items)`,
+      mealKey,
+      totalCalories: totalCal,
+      items: items.map(({ id, ...rest }) => rest)
+    };
+    saveState({
+      ...appState,
+      favoriteMeals: [combo, ...favoriteMeals].slice(0, 25)
+    });
+    showDiaryToast(`★ Saved ${title} Combo to Favorites`);
+  };
+
+  const handleAddFavoriteCombo = (combo) => {
+    if (!combo?.items?.length) return;
+    const updated = getEnsuredDayState(appState);
+    if (!updated.days[selectedDate].meals[activeMeal]) {
+      updated.days[selectedDate].meals[activeMeal] = [];
+    }
+    const clones = combo.items.map((item, idx) => ({
+      ...item,
+      id: `m_fav_${Date.now()}_${idx}`
+    }));
+    updated.days[selectedDate].meals[activeMeal].push(...clones);
+    saveState(updated);
+    setExpandedMeals(prev => ({ ...prev, [activeMeal]: true }));
+    if (shouldAutoSyncHealth) {
+      clones.forEach(entry => { void syncFoodToAppleHealth(entry, selectedDate); });
+    }
+    setModalVisible(false);
+    showDiaryToast(`★ Added ${combo.name} to ${activeMeal}`);
+  };
+
+  const handleDeleteFavoriteCombo = (comboId) => {
+    saveState({
+      ...appState,
+      favoriteMeals: favoriteMeals.filter(f => f.id !== comboId)
+    });
+  };
+
+  const handleParseAiMeal = async () => {
+    if (!aiMealText.trim() || aiParsing) return;
+    setAiParsing(true);
+    setAiParseNotice('');
+    try {
+      const { items, source } = await parseMealTextWithAI({
+        aiConfig: userProfile.aiConfig,
+        mealText: aiMealText
+      });
+      setAiParsedItems(items);
+      if (items.length === 0) {
+        setAiParseNotice('Could not match foods. Try naming items like "2 eggs and 1 cup jasmine rice".');
+      } else {
+        setAiParseNotice(source === 'ai' ? 'Parsed with AI' : 'Matched from local nutrition database');
+      }
+    } finally {
+      setAiParsing(false);
+    }
+  };
+
+  const handleLogParsedAiItems = () => {
+    if (aiParsedItems.length === 0) return;
+    const updated = getEnsuredDayState(appState);
+    if (!updated.days[selectedDate].meals[activeMeal]) {
+      updated.days[selectedDate].meals[activeMeal] = [];
+    }
+    const entries = aiParsedItems.map((item, idx) => ({
+      ...item,
+      id: `m_ai_${Date.now()}_${idx}`
+    }));
+    updated.days[selectedDate].meals[activeMeal].push(...entries);
+    saveState(updated);
+    setExpandedMeals(prev => ({ ...prev, [activeMeal]: true }));
+    if (shouldAutoSyncHealth) {
+      entries.forEach(entry => { void syncFoodToAppleHealth(entry, selectedDate); });
+    }
+    setAiMealText('');
+    setAiParsedItems([]);
+    setAiParseNotice('');
+    setModalVisible(false);
+    showDiaryToast(`✨ Added ${entries.length} item(s) to ${activeMeal}`);
+  };
+
   const handleAddExercise = () => {
     if (!exerciseName.trim()) return;
     const cal = parseInt(exerciseCalories, 10) || 100;
@@ -428,6 +592,11 @@ export default function DiaryScreen({ appState, saveState }) {
 
   return (
     <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
+      {!!diaryToast && (
+        <View style={styles.toastBanner}>
+          <Text style={styles.toastText}>{diaryToast}</Text>
+        </View>
+      )}
       {/* Interactive Date & Week Strip */}
       <View style={styles.dateCard}>
         <View style={styles.dateTopRow}>
@@ -461,13 +630,13 @@ export default function DiaryScreen({ appState, saveState }) {
                 <Text style={[styles.dayPillLetter, active && styles.dayPillTextActive]}>
                   {d.dayLetter}
                 </Text>
-                <Text style={[styles.dayPillNum, active && styles.dayPillTextActive, !active && isToday && { color: '#059669' }]}>
+                <Text style={[styles.dayPillNum, active && styles.dayPillTextActive, !active && isToday && { color: t.accent }]}>
                   {d.dayNum}
                 </Text>
                 <View
                   style={[
                     styles.dayDot,
-                    d.hasFoods && { backgroundColor: active ? '#34d399' : '#10b981' }
+                    d.hasFoods && { backgroundColor: active ? '#ffffff' : t.accentBright }
                   ]}
                 />
               </TouchableOpacity>
@@ -484,7 +653,7 @@ export default function DiaryScreen({ appState, saveState }) {
               {left >= 0 ? 'CALORIES REMAINING' : 'CALORIES OVER BUDGET'}
             </Text>
             <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6, marginTop: 2 }}>
-              <Text style={[styles.heroCalBig, left < 0 && { color: '#fca5a5' }]}>
+              <Text style={[styles.heroCalBig, left < 0 && { color: t.danger }]}>
                 {Math.abs(left).toLocaleString()}
               </Text>
               <Text style={styles.heroCalUnit}>kcal</Text>
@@ -492,9 +661,9 @@ export default function DiaryScreen({ appState, saveState }) {
             <View style={styles.equationChipRow}>
               <Text style={styles.eqChipText}>Goal {budget.toLocaleString()}</Text>
               <Text style={styles.eqChipSep}>•</Text>
-              <Text style={[styles.eqChipText, { color: '#fbbf24' }]}>Food {totalFoodCal.toLocaleString()}</Text>
+              <Text style={[styles.eqChipText, { color: t.warn }]}>Food {totalFoodCal.toLocaleString()}</Text>
               <Text style={styles.eqChipSep}>•</Text>
-              <Text style={[styles.eqChipText, { color: '#38bdf8' }]}>Burn +{burnCal}</Text>
+              <Text style={[styles.eqChipText, { color: t.info }]}>Burn +{burnCal}</Text>
             </View>
           </View>
         </View>
@@ -502,26 +671,26 @@ export default function DiaryScreen({ appState, saveState }) {
         {/* Deficit Achieved / Surplus Status Strip */}
         <View style={styles.goalStatusStrip}>
           {totalFoodCal === 0 ? (
-            <View style={[styles.goalStatusBadge, { backgroundColor: 'rgba(148, 163, 184, 0.18)' }]}>
-              <Text style={[styles.goalStatusBadgeText, { color: '#cbd5e1' }]}>
+            <View style={[styles.goalStatusBadge, { backgroundColor: t.heroChipBg }]}>
+              <Text style={[styles.goalStatusBadgeText, { color: t.heroSub }]}>
                 ⏳ Log food to calculate Deficit / Surplus
               </Text>
             </View>
           ) : netDeficitAchieved > 0 ? (
-            <View style={[styles.goalStatusBadge, { backgroundColor: 'rgba(16, 185, 129, 0.2)' }]}>
-              <Text style={[styles.goalStatusBadgeText, { color: '#6ee7b7' }]}>
+            <View style={[styles.goalStatusBadge, { backgroundColor: t.accentTint }]}>
+              <Text style={[styles.goalStatusBadgeText, { color: t.accent }]}>
                 ✓ Deficit Achieved: -{netDeficitAchieved.toLocaleString()} kcal
               </Text>
             </View>
           ) : netDeficitAchieved === 0 ? (
-            <View style={[styles.goalStatusBadge, { backgroundColor: 'rgba(148, 163, 184, 0.22)' }]}>
-              <Text style={[styles.goalStatusBadgeText, { color: '#e2e8f0' }]}>
+            <View style={[styles.goalStatusBadge, { backgroundColor: t.heroChipBg }]}>
+              <Text style={[styles.goalStatusBadgeText, { color: t.heroSub }]}>
                 ⚖️ Maintenance Balanced (0 kcal)
               </Text>
             </View>
           ) : (
-            <View style={[styles.goalStatusBadge, { backgroundColor: 'rgba(239, 68, 68, 0.22)' }]}>
-              <Text style={[styles.goalStatusBadgeText, { color: '#fca5a5' }]}>
+            <View style={[styles.goalStatusBadge, { backgroundColor: t.dangerTint }]}>
+              <Text style={[styles.goalStatusBadgeText, { color: t.danger }]}>
                 ▲ Calorie Surplus: +{Math.abs(netDeficitAchieved).toLocaleString()} kcal
               </Text>
             </View>
@@ -594,16 +763,16 @@ export default function DiaryScreen({ appState, saveState }) {
           </TouchableOpacity>
         ))}
         <TouchableOpacity
-          style={[styles.quickActionPill, { backgroundColor: '#eff6ff', borderColor: '#bfdbfe' }]}
+          style={[styles.quickActionPill, { backgroundColor: t.infoTint, borderColor: t.infoBorder }]}
           onPress={() => setExerciseModalVisible(true)}
         >
-          <Text style={[styles.quickActionText, { color: '#1d4ed8' }]}>🏃 + Exercise</Text>
+          <Text style={[styles.quickActionText, { color: t.info }]}>🏃 + Exercise</Text>
         </TouchableOpacity>
         <TouchableOpacity
-          style={[styles.quickActionPill, { backgroundColor: '#ecfeff', borderColor: '#a5f3fc' }]}
+          style={[styles.quickActionPill, { backgroundColor: t.cyanTint, borderColor: t.cyanBorder }]}
           onPress={() => handleAddWater(250)}
         >
-          <Text style={[styles.quickActionText, { color: '#0e7490' }]}>💧 +250mL</Text>
+          <Text style={[styles.quickActionText, { color: t.info }]}>💧 +250mL</Text>
         </TouchableOpacity>
       </ScrollView>
 
@@ -723,14 +892,19 @@ export default function DiaryScreen({ appState, saveState }) {
                   </View>
                 ) : (
                   items.map((item, idx) => (
-                    <View key={item.id || idx} style={[styles.foodRow, idx === items.length - 1 && { borderBottomWidth: 0 }]}>
+                    <TouchableOpacity
+                      key={item.id || idx}
+                      style={[styles.foodRow, idx === items.length - 1 && { borderBottomWidth: 0 }]}
+                      onPress={() => openEditFood(key, idx, item)}
+                      activeOpacity={0.7}
+                    >
                       <View style={{ flex: 1, paddingRight: 8 }}>
-                        <Text style={styles.foodName}>{item.name}</Text>
+                        <Text style={styles.foodName}>{item.name} <Text style={styles.editTapHint}>✎</Text></Text>
                         <Text style={styles.foodServing}>{item.serving || '1 serving'}</Text>
                         <View style={styles.macroTagRow}>
-                          <Text style={[styles.macroTag, { backgroundColor: '#ecfdf5', color: '#047857' }]}>P {item.protein}g</Text>
-                          <Text style={[styles.macroTag, { backgroundColor: '#eff6ff', color: '#1d4ed8' }]}>C {item.carbs}g</Text>
-                          <Text style={[styles.macroTag, { backgroundColor: '#fffbeb', color: '#b45309' }]}>F {item.fat}g</Text>
+                          <Text style={[styles.macroTag, { backgroundColor: t.macroPBg, color: t.macroPTxt }]}>P {item.protein}g</Text>
+                          <Text style={[styles.macroTag, { backgroundColor: t.macroCBg, color: t.macroCTxt }]}>C {item.carbs}g</Text>
+                          <Text style={[styles.macroTag, { backgroundColor: t.macroFBg, color: t.macroFTxt }]}>F {item.fat}g</Text>
                         </View>
                       </View>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
@@ -739,8 +913,19 @@ export default function DiaryScreen({ appState, saveState }) {
                           <Text style={styles.deleteFoodText}>✕</Text>
                         </TouchableOpacity>
                       </View>
-                    </View>
+                    </TouchableOpacity>
                   ))
+                )}
+                {items.length > 0 && (
+                  <View style={styles.mealFooterBar}>
+                    <Text style={styles.mealFooterHint}>Tap any food to edit portion</Text>
+                    <TouchableOpacity
+                      style={styles.saveFavBtn}
+                      onPress={() => handleSaveMealAsFavorite(key, title)}
+                    >
+                      <Text style={styles.saveFavBtnText}>★ Save Combo</Text>
+                    </TouchableOpacity>
+                  </View>
                 )}
               </View>
             )}
@@ -847,7 +1032,23 @@ export default function DiaryScreen({ appState, saveState }) {
               onPress={() => setActiveTab('search')}
             >
               <Text style={[styles.modalTabText, activeTab === 'search' ? styles.modalTabTextActive : null]}>
-                🔍 USDA Search (350k+ Foods)
+                🔍 Search
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.modalTab, activeTab === 'favorites' ? styles.modalTabActive : null]}
+              onPress={() => setActiveTab('favorites')}
+            >
+              <Text style={[styles.modalTabText, activeTab === 'favorites' ? styles.modalTabTextActive : null]}>
+                ★ Saved ({favoriteMeals.length})
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.modalTab, activeTab === 'ai' ? styles.modalTabActive : null]}
+              onPress={() => setActiveTab('ai')}
+            >
+              <Text style={[styles.modalTabText, activeTab === 'ai' ? styles.modalTabTextActive : null]}>
+                ✨ AI Log
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
@@ -855,12 +1056,91 @@ export default function DiaryScreen({ appState, saveState }) {
               onPress={() => setActiveTab('custom')}
             >
               <Text style={[styles.modalTabText, activeTab === 'custom' ? styles.modalTabTextActive : null]}>
-                ✏️ Custom Quick Add
+                ✏️ Custom
               </Text>
             </TouchableOpacity>
           </View>
 
-          {activeTab === 'search' ? (
+          {activeTab === 'favorites' ? (
+            <ScrollView style={{ flex: 1, paddingTop: 6 }}>
+              {favoriteMeals.length === 0 ? (
+                <View style={{ alignItems: 'center', paddingVertical: 40, paddingHorizontal: 20 }}>
+                  <Text style={{ fontSize: 15, fontWeight: '800', color: '#475569' }}>No saved favorite combos yet</Text>
+                  <Text style={{ fontSize: 12, color: '#94a3b8', marginTop: 6, textAlign: 'center', lineHeight: 18 }}>
+                    Expand any logged meal in Diary and tap "★ Save Combo" to save recurring meals for 1-tap logging.
+                  </Text>
+                </View>
+              ) : (
+                favoriteMeals.map(combo => (
+                  <View key={combo.id} style={styles.favComboCard}>
+                    <TouchableOpacity style={{ flex: 1, paddingRight: 10 }} onPress={() => handleAddFavoriteCombo(combo)}>
+                      <Text style={styles.dbName}>★ {combo.name}</Text>
+                      <Text style={styles.dbSub}>
+                        {combo.totalCalories} kcal • {combo.items.map(i => i.name).slice(0, 3).join(', ')}
+                      </Text>
+                    </TouchableOpacity>
+                    <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+                      <TouchableOpacity style={styles.addBtn} onPress={() => handleAddFavoriteCombo(combo)}>
+                        <Text style={styles.addBtnText}>+ Add</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity onPress={() => handleDeleteFavoriteCombo(combo.id)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                        <Text style={styles.deleteFoodText}>✕</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ))
+              )}
+            </ScrollView>
+          ) : activeTab === 'ai' ? (
+            <KeyboardAvoidingView
+              style={{ flex: 1 }}
+              behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            >
+            <ScrollView style={{ flex: 1, paddingTop: 6 }} keyboardShouldPersistTaps="handled">
+              <Text style={styles.cardDescText}>
+                Describe what you ate in plain English (e.g., "2 hard boiled eggs, 1 cup jasmine rice, and 4 oz grilled chicken") and NutriTrack will break it down into calories and macros.
+              </Text>
+              <TextInput
+                style={[styles.modalInput, { minHeight: 84, textAlignVertical: 'top', marginTop: 8 }]}
+                multiline
+                placeholder="2 hard boiled eggs and 1 cup oatmeal..."
+                value={aiMealText}
+                onChangeText={setAiMealText}
+              />
+              <TouchableOpacity
+                style={[styles.btn, { marginTop: 10, backgroundColor: '#0f172a' }]}
+                onPress={handleParseAiMeal}
+                disabled={aiParsing || !aiMealText.trim()}
+              >
+                <Text style={styles.btnText}>{aiParsing ? 'Parsing Meal...' : '✨ Parse Meal Items'}</Text>
+              </TouchableOpacity>
+
+              {!!aiParseNotice && (
+                <Text style={{ fontSize: 11, fontWeight: '700', color: '#059669', marginTop: 10 }}>{aiParseNotice}</Text>
+              )}
+
+              {aiParsedItems.length > 0 && (
+                <View style={{ marginTop: 12 }}>
+                  {aiParsedItems.map((item, idx) => (
+                    <View key={item.id || idx} style={styles.dbItem}>
+                      <View style={{ flex: 1, paddingRight: 8 }}>
+                        <Text style={styles.dbName}>{item.name}</Text>
+                        <Text style={styles.dbSub}>{item.serving}</Text>
+                        <Text style={styles.dbNutrients}>
+                          P {item.protein}g • C {item.carbs}g • F {item.fat}g
+                        </Text>
+                      </View>
+                      <Text style={styles.dbCal}>{item.calories} kcal</Text>
+                    </View>
+                  ))}
+                  <TouchableOpacity style={[styles.btn, { marginTop: 14, marginBottom: 24 }]} onPress={handleLogParsedAiItems}>
+                    <Text style={styles.btnText}>+ Add All ({aiParsedItems.length}) to {activeMeal.toUpperCase()}</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </ScrollView>
+            </KeyboardAvoidingView>
+          ) : activeTab === 'search' ? (
             <>
               <View style={styles.usdaStatusBanner}>
                 <Text style={styles.usdaStatusText}>
@@ -1106,112 +1386,189 @@ export default function DiaryScreen({ appState, saveState }) {
         onClose={() => setCalendarOpen(false)}
       />
 
+      {/* Edit Logged Food Modal */}
+      <Modal visible={Boolean(editingTarget)} animationType="fade" transparent={true} onRequestClose={() => setEditingTarget(null)}>
+        <KeyboardAvoidingView
+          style={styles.exModalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.exModalContent}>
+            <Text style={styles.modalTitle}>Edit Logged Food</Text>
+
+            <View style={[styles.portionRow, { marginTop: 10, marginBottom: 4 }]}>
+              <Text style={styles.portionLabel}>Scale:</Text>
+              {[0.5, 1, 1.5, 2].map(mult => (
+                <TouchableOpacity
+                  key={mult}
+                  style={[styles.portionChip, editScale === mult && styles.portionChipActive]}
+                  onPress={() => applyEditScale(mult)}
+                >
+                  <Text style={[styles.portionChipText, editScale === mult && styles.portionChipTextActive]}>
+                    {mult}x
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <Text style={styles.inputLabel}>Food Name</Text>
+            <TextInput style={styles.modalInput} value={editName} onChangeText={setEditName} />
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.inputLabel}>Serving</Text>
+                <TextInput style={styles.modalInput} value={editServing} onChangeText={setEditServing} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.inputLabel}>Calories</Text>
+                <TextInput style={styles.modalInput} keyboardType="numeric" value={editCalories} onChangeText={setEditCalories} />
+              </View>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.inputLabel}>Protein (g)</Text>
+                <TextInput style={styles.modalInput} keyboardType="decimal-pad" value={editProtein} onChangeText={setEditProtein} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.inputLabel}>Carbs (g)</Text>
+                <TextInput style={styles.modalInput} keyboardType="decimal-pad" value={editCarbs} onChangeText={setEditCarbs} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.inputLabel}>Fat (g)</Text>
+                <TextInput style={styles.modalInput} keyboardType="decimal-pad" value={editFat} onChangeText={setEditFat} />
+              </View>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 14 }}>
+              <TouchableOpacity
+                style={[styles.modalBtn, { backgroundColor: t.dangerTint }]}
+                onPress={handleDeleteEditedFood}
+              >
+                <Text style={[styles.modalBtnText, { color: t.danger }]}>Delete</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalBtn, { backgroundColor: t.cardSoft }]}
+                onPress={() => setEditingTarget(null)}
+              >
+                <Text style={[styles.modalBtnText, { color: t.textMuted }]}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalBtn, { backgroundColor: t.accent }]}
+                onPress={handleSaveEditedFood}
+              >
+                <Text style={styles.modalBtnText}>Save</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
       <View style={{ height: 40 }} />
     </ScrollView>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f1f5f9', padding: 14 },
+const createStyles = (t) => StyleSheet.create({
+  container: { flex: 1, backgroundColor: t.bg, padding: 14 },
 
   dateCard: {
-    backgroundColor: '#ffffff',
+    backgroundColor: t.card,
     borderRadius: 18,
     padding: 12,
     marginBottom: 12,
     borderWidth: 1,
-    borderColor: '#e2e8f0'
+    borderColor: t.border
   },
   dateTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
-  dateArrowBtn: { backgroundColor: '#f8fafc', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10, borderWidth: 1, borderColor: '#e2e8f0' },
-  dateArrowText: { fontSize: 13, color: '#059669', fontWeight: '800' },
-  calendarBtn: { backgroundColor: '#ecfdf5', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, borderWidth: 1, borderColor: '#a7f3d0' },
+  dateArrowBtn: { backgroundColor: t.cardAlt, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10, borderWidth: 1, borderColor: t.border },
+  dateArrowText: { fontSize: 13, color: t.accent, fontWeight: '800' },
+  calendarBtn: { backgroundColor: t.accentTint, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, borderWidth: 1, borderColor: t.accentBorder },
   calendarBtnText: { fontSize: 13 },
   dateCenter: { alignItems: 'center' },
-  dateTitle: { fontSize: 15, fontWeight: '800', color: '#0f172a' },
-  dateSub: { fontSize: 11, color: '#94a3b8', marginTop: 1 },
+  dateTitle: { fontSize: 15, fontWeight: '800', color: t.text },
+  dateSub: { fontSize: 11, color: t.textSubtle, marginTop: 1 },
   weekStrip: { flexDirection: 'row', justifyContent: 'space-between', gap: 4 },
-  dayPill: { flex: 1, alignItems: 'center', paddingVertical: 6, borderRadius: 12, backgroundColor: '#f8fafc' },
-  dayPillActive: { backgroundColor: '#0c1d31' },
-  dayPillLetter: { fontSize: 10, fontWeight: '700', color: '#94a3b8' },
-  dayPillNum: { fontSize: 13, fontWeight: '800', color: '#1e293b', marginTop: 1 },
+  dayPill: { flex: 1, alignItems: 'center', paddingVertical: 6, borderRadius: 12, backgroundColor: t.cardAlt },
+  dayPillActive: { backgroundColor: t.selectedPill },
+  dayPillLetter: { fontSize: 10, fontWeight: '700', color: t.textSubtle },
+  dayPillNum: { fontSize: 13, fontWeight: '800', color: t.textSecondary, marginTop: 1 },
   dayPillTextActive: { color: '#ffffff' },
   dayDot: { width: 5, height: 5, borderRadius: 3, marginTop: 3, backgroundColor: 'transparent' },
 
-  heroCard: { backgroundColor: '#0c1d31', borderRadius: 22, padding: 18, marginBottom: 12 },
+  heroCard: { backgroundColor: t.heroCard, borderRadius: 22, padding: 18, marginBottom: 12, borderWidth: 1, borderColor: t.heroBorder },
   heroTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  heroEyebrow: { fontSize: 10, fontWeight: '800', color: '#94a3b8', letterSpacing: 1 },
-  heroCalBig: { fontSize: 34, fontWeight: '800', color: '#ffffff' },
-  heroCalUnit: { fontSize: 15, fontWeight: '700', color: '#94a3b8' },
+  heroEyebrow: { fontSize: 10, fontWeight: '800', color: t.heroMuted, letterSpacing: 1 },
+  heroCalBig: { fontSize: 34, fontWeight: '800', color: t.heroText },
+  heroCalUnit: { fontSize: 15, fontWeight: '700', color: t.heroMuted },
   equationChipRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' },
-  eqChipText: { fontSize: 11, fontWeight: '700', color: '#cbd5e1' },
-  eqChipSep: { fontSize: 11, color: '#475569' },
+  eqChipText: { fontSize: 11, fontWeight: '700', color: t.heroSub },
+  eqChipSep: { fontSize: 11, color: t.textSubtle },
   goalStatusStrip: { marginTop: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   goalStatusBadge: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10 },
   goalStatusBadgeText: { fontSize: 11, fontWeight: '800' },
-  goalBurnSub: { fontSize: 11, fontWeight: '600', color: '#94a3b8' },
+  goalBurnSub: { fontSize: 11, fontWeight: '600', color: t.heroMuted },
 
-  macroGrid: { flexDirection: 'row', gap: 10, marginTop: 16, paddingTop: 14, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.1)' },
+  macroGrid: { flexDirection: 'row', gap: 10, marginTop: 16, paddingTop: 14, borderTopWidth: 1, borderTopColor: t.border },
   macroCol: { flex: 1 },
   macroColHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  macroLabel: { fontSize: 11, fontWeight: '700', color: '#94a3b8' },
+  macroLabel: { fontSize: 11, fontWeight: '700', color: t.heroMuted },
   macroPct: { fontSize: 11, fontWeight: '800' },
-  macroVal: { fontSize: 15, fontWeight: '800', color: '#ffffff', marginTop: 2 },
-  macroTarget: { fontSize: 11, fontWeight: '600', color: '#94a3b8' },
-  heroTrack: { height: 6, backgroundColor: 'rgba(255,255,255,0.12)', borderRadius: 3, overflow: 'hidden', marginTop: 5 },
+  macroVal: { fontSize: 15, fontWeight: '800', color: t.heroText, marginTop: 2 },
+  macroTarget: { fontSize: 11, fontWeight: '600', color: t.heroMuted },
+  heroTrack: { height: 6, backgroundColor: t.heroTrack, borderRadius: 3, overflow: 'hidden', marginTop: 5 },
   heroFill: { height: '100%', borderRadius: 3 },
-  microRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.08)' },
-  microText: { fontSize: 11, fontWeight: '600', color: '#cbd5e1' },
+  microRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: t.border },
+  microText: { fontSize: 11, fontWeight: '600', color: t.heroSub },
 
   quickActionScroll: { flexDirection: 'row', marginBottom: 12, maxHeight: 38 },
   quickActionPill: {
-    backgroundColor: '#ffffff',
+    backgroundColor: t.card,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
+    borderColor: t.border,
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 20,
     marginRight: 8
   },
-  quickActionText: { fontSize: 12, fontWeight: '700', color: '#0f172a' },
+  quickActionText: { fontSize: 12, fontWeight: '700', color: t.text },
 
   mealCard: {
-    backgroundColor: '#ffffff',
+    backgroundColor: t.card,
     borderRadius: 16,
     padding: 14,
     marginBottom: 12,
     borderWidth: 1,
-    borderColor: '#e2e8f0'
+    borderColor: t.border
   },
   mealHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
   mealDropdownTrigger: { flex: 1, paddingRight: 10 },
-  mealChevron: { fontSize: 13, fontWeight: '800', color: '#64748b', width: 14 },
-  mealBody: { marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: '#f1f5f9' },
-  mealTitle: { fontSize: 15, fontWeight: '800', color: '#0f172a' },
-  mealCalBadge: { backgroundColor: '#f1f5f9', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8 },
-  mealCalBadgeText: { fontSize: 11, fontWeight: '800', color: '#334155' },
-  mealMacroSummary: { fontSize: 11, color: '#64748b', marginTop: 2, fontWeight: '600' },
-  addBtn: { backgroundColor: '#ecfdf5', paddingHorizontal: 11, paddingVertical: 6, borderRadius: 10 },
-  addBtnText: { color: '#059669', fontSize: 12, fontWeight: '800' },
+  mealChevron: { fontSize: 13, fontWeight: '800', color: t.textMuted, width: 14 },
+  mealBody: { marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: t.border },
+  mealTitle: { fontSize: 15, fontWeight: '800', color: t.text },
+  mealCalBadge: { backgroundColor: t.cardSoft, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8 },
+  mealCalBadgeText: { fontSize: 11, fontWeight: '800', color: t.textSecondary },
+  mealMacroSummary: { fontSize: 11, color: t.textMuted, marginTop: 2, fontWeight: '600' },
+  addBtn: { backgroundColor: t.accentTint, paddingHorizontal: 11, paddingVertical: 6, borderRadius: 10 },
+  addBtnText: { color: t.accent, fontSize: 12, fontWeight: '800' },
   emptyMealRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4 },
-  emptyText: { fontSize: 12, color: '#94a3b8', fontStyle: 'italic', paddingVertical: 4 },
-  copyYesterdayBtn: { backgroundColor: '#f8fafc', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0' },
-  copyYesterdayText: { fontSize: 11, fontWeight: '700', color: '#0284c7' },
+  emptyText: { fontSize: 12, color: t.textSubtle, fontStyle: 'italic', paddingVertical: 4 },
+  copyYesterdayBtn: { backgroundColor: t.cardAlt, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, borderWidth: 1, borderColor: t.border },
+  copyYesterdayText: { fontSize: 11, fontWeight: '700', color: t.info },
 
-  foodRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
-  foodName: { fontSize: 13, fontWeight: '700', color: '#1e293b' },
-  foodServing: { fontSize: 11, color: '#64748b', marginTop: 1 },
+  foodRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: t.border },
+  foodName: { fontSize: 13, fontWeight: '700', color: t.text },
+  foodServing: { fontSize: 11, color: t.textMuted, marginTop: 1 },
   macroTagRow: { flexDirection: 'row', gap: 6, marginTop: 4 },
   macroTag: { fontSize: 10, fontWeight: '700', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
-  foodCal: { fontSize: 13, fontWeight: '800', color: '#0f172a' },
-  deleteFoodText: { fontSize: 13, color: '#94a3b8', fontWeight: '700', paddingHorizontal: 4 },
+  foodCal: { fontSize: 13, fontWeight: '800', color: t.text },
+  deleteFoodText: { fontSize: 13, color: t.textSubtle, fontWeight: '700', paddingHorizontal: 4 },
 
-  card: { backgroundColor: '#ffffff', borderRadius: 16, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: '#e2e8f0' },
-  cardTitle: { fontSize: 15, fontWeight: '800', color: '#0f172a' },
-  cardSub: { fontSize: 11, fontWeight: '600', color: '#64748b', marginTop: 1 },
+  card: { backgroundColor: t.card, borderRadius: 16, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: t.border },
+  cardTitle: { fontSize: 15, fontWeight: '800', color: t.text },
+  cardSub: { fontSize: 11, fontWeight: '600', color: t.textMuted, marginTop: 1 },
 
   healthStrip: {
-    backgroundColor: '#fff1f2',
+    backgroundColor: t.roseTint,
     padding: 10,
     borderRadius: 10,
     marginBottom: 8,
@@ -1219,70 +1576,80 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center'
   },
-  healthStripTitle: { fontSize: 12, fontWeight: '800', color: '#be123c' },
-  healthStripStats: { fontSize: 11, fontWeight: '600', color: '#9f1239' },
+  healthStripTitle: { fontSize: 12, fontWeight: '800', color: t.roseText },
+  healthStripStats: { fontSize: 11, fontWeight: '600', color: t.roseText },
 
-  waterGlassesBadge: { backgroundColor: '#eff6ff', color: '#0284c7', fontSize: 11, fontWeight: '800', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10 },
-  waterBarBg: { height: 8, backgroundColor: '#e0f2fe', borderRadius: 4, overflow: 'hidden', marginBottom: 10 },
-  waterBarFill: { height: '100%', backgroundColor: '#0284c7', borderRadius: 4 },
+  waterGlassesBadge: { backgroundColor: t.infoTint, color: t.info, fontSize: 11, fontWeight: '800', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10 },
+  waterBarBg: { height: 8, backgroundColor: t.infoTint, borderRadius: 4, overflow: 'hidden', marginBottom: 10 },
+  waterBarFill: { height: '100%', backgroundColor: t.info, borderRadius: 4 },
   waterBtnRow: { flexDirection: 'row', gap: 8 },
-  waterBtn: { flex: 1, backgroundColor: '#eff6ff', paddingVertical: 9, alignItems: 'center', borderRadius: 10 },
-  waterBtnText: { color: '#0284c7', fontWeight: '800', fontSize: 12 },
+  waterBtn: { flex: 1, backgroundColor: t.infoTint, paddingVertical: 9, alignItems: 'center', borderRadius: 10 },
+  waterBtnText: { color: t.info, fontWeight: '800', fontSize: 12 },
 
-  modalContainer: { flex: 1, backgroundColor: '#ffffff', paddingHorizontal: 16, paddingTop: 12 },
+  modalContainer: { flex: 1, backgroundColor: t.bg, paddingHorizontal: 16, paddingTop: 12 },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, paddingTop: 6 },
-  modalTitle: { fontSize: 18, fontWeight: '800', color: '#0f172a' },
-  donePill: { backgroundColor: '#ecfdf5', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10 },
-  closeBtn: { fontSize: 13, color: '#059669', fontWeight: '800' },
-  modalTabRow: { flexDirection: 'row', backgroundColor: '#f1f5f9', borderRadius: 12, padding: 3, marginBottom: 12 },
+  modalTitle: { fontSize: 18, fontWeight: '800', color: t.text },
+  donePill: { backgroundColor: t.accentTint, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10 },
+  closeBtn: { fontSize: 13, color: t.accent, fontWeight: '800' },
+  modalTabRow: { flexDirection: 'row', backgroundColor: t.cardSoft, borderRadius: 12, padding: 3, marginBottom: 12 },
   modalTab: { flex: 1, paddingVertical: 8, alignItems: 'center', borderRadius: 9 },
-  modalTabActive: { backgroundColor: '#ffffff' },
-  modalTabText: { fontSize: 12, fontWeight: '700', color: '#64748b' },
-  modalTabTextActive: { color: '#059669' },
-  usdaStatusBanner: { backgroundColor: '#ecfdf5', padding: 8, borderRadius: 10, marginBottom: 10, borderWidth: 1, borderColor: '#a7f3d0' },
-  usdaStatusText: { fontSize: 11, color: '#047857', textAlign: 'center' },
+  modalTabActive: { backgroundColor: t.card },
+  modalTabText: { fontSize: 12, fontWeight: '700', color: t.textMuted },
+  modalTabTextActive: { color: t.accent },
+  usdaStatusBanner: { backgroundColor: t.accentTint, padding: 8, borderRadius: 10, marginBottom: 10, borderWidth: 1, borderColor: t.accentBorder },
+  usdaStatusText: { fontSize: 11, color: t.macroPTxt, textAlign: 'center' },
   portionRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
-  portionLabel: { fontSize: 12, fontWeight: '700', color: '#64748b' },
-  portionChip: { paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12, backgroundColor: '#f1f5f9' },
-  portionChipActive: { backgroundColor: '#059669' },
-  portionChipText: { fontSize: 12, fontWeight: '700', color: '#64748b' },
+  portionLabel: { fontSize: 12, fontWeight: '700', color: t.textMuted },
+  portionChip: { paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12, backgroundColor: t.cardSoft },
+  portionChipActive: { backgroundColor: t.accent },
+  portionChipText: { fontSize: 12, fontWeight: '700', color: t.textMuted },
   portionChipTextActive: { color: '#ffffff' },
-  searchInput: { backgroundColor: '#f1f5f9', padding: 12, borderRadius: 12, fontSize: 14 },
-  searchSubmitBtn: { backgroundColor: '#059669', paddingHorizontal: 16, justifyContent: 'center', borderRadius: 12 },
+  searchInput: { backgroundColor: t.inputBg, color: t.inputText, padding: 12, borderRadius: 12, fontSize: 14 },
+  searchSubmitBtn: { backgroundColor: t.accent, paddingHorizontal: 16, justifyContent: 'center', borderRadius: 12 },
   searchSubmitText: { color: '#ffffff', fontWeight: '700', fontSize: 13 },
   catScroll: { flexDirection: 'row', marginBottom: 10, maxHeight: 34 },
-  catChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, backgroundColor: '#f8fafc', marginRight: 6, borderWidth: 1, borderColor: '#e2e8f0' },
-  catChipActive: { backgroundColor: '#ecfdf5', borderColor: '#10b981' },
-  catChipText: { fontSize: 11, fontWeight: '600', color: '#64748b' },
-  catChipTextActive: { color: '#059669', fontWeight: '700' },
-  resultsNoticeRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#f1f5f9', padding: 8, borderRadius: 8, marginBottom: 8 },
-  resultsNoticeText: { fontSize: 11, color: '#475569', fontWeight: '600' },
-  dbItem: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
-  dbName: { fontSize: 14, fontWeight: '700', color: '#1e293b' },
-  dbSub: { fontSize: 12, color: '#64748b', marginTop: 2 },
-  dbNutrients: { fontSize: 11, color: '#059669', marginTop: 2, fontWeight: '600' },
-  dbCal: { fontSize: 14, fontWeight: '800', color: '#0f172a' },
-  addTapText: { fontSize: 10, color: '#059669', fontWeight: '800', marginTop: 2 },
-  inputLabel: { fontSize: 12, fontWeight: '700', color: '#475569', marginTop: 10, marginBottom: 4 },
-  modalInput: { backgroundColor: '#f1f5f9', padding: 12, borderRadius: 10, fontSize: 14 },
-  btn: { backgroundColor: '#059669', paddingVertical: 12, borderRadius: 10, alignItems: 'center' },
+  catChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, backgroundColor: t.cardAlt, marginRight: 6, borderWidth: 1, borderColor: t.border },
+  catChipActive: { backgroundColor: t.accentTint, borderColor: t.accentBright },
+  catChipText: { fontSize: 11, fontWeight: '600', color: t.textMuted },
+  catChipTextActive: { color: t.accent, fontWeight: '700' },
+  resultsNoticeRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: t.cardSoft, padding: 8, borderRadius: 8, marginBottom: 8 },
+  resultsNoticeText: { fontSize: 11, color: t.textSecondary, fontWeight: '600' },
+  dbItem: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: t.border },
+  dbName: { fontSize: 14, fontWeight: '700', color: t.text },
+  dbSub: { fontSize: 12, color: t.textMuted, marginTop: 2 },
+  dbNutrients: { fontSize: 11, color: t.accent, marginTop: 2, fontWeight: '600' },
+  dbCal: { fontSize: 14, fontWeight: '800', color: t.text },
+  addTapText: { fontSize: 10, color: t.accent, fontWeight: '800', marginTop: 2 },
+  inputLabel: { fontSize: 12, fontWeight: '700', color: t.textSecondary, marginTop: 10, marginBottom: 4 },
+  modalInput: { backgroundColor: t.inputBg, color: t.inputText, padding: 12, borderRadius: 10, fontSize: 14 },
+  btn: { backgroundColor: t.accent, paddingVertical: 12, borderRadius: 10, alignItems: 'center' },
   btnText: { color: '#ffffff', fontWeight: '700', fontSize: 14 },
-  exModalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 20 },
-  exModalContent: { backgroundColor: '#ffffff', borderRadius: 18, padding: 20 },
+  exModalOverlay: { flex: 1, backgroundColor: t.overlay, justifyContent: 'center', padding: 20 },
+  exModalContent: { backgroundColor: t.card, borderRadius: 18, padding: 20, borderWidth: 1, borderColor: t.border },
   modalBtn: { flex: 1, paddingVertical: 12, borderRadius: 10, alignItems: 'center' },
   modalBtnText: { color: '#ffffff', fontWeight: '700', fontSize: 14 },
   pieCardHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
   pieSplitRow: { flexDirection: 'row', alignItems: 'flex-start' },
   pieCol: { flex: 1, alignItems: 'center' },
-  pieColDivider: { width: 1, alignSelf: 'stretch', backgroundColor: '#f1f5f9', marginHorizontal: 10 },
-  pieColTitle: { fontSize: 12, fontWeight: '800', color: '#334155', marginBottom: 8 },
+  pieColDivider: { width: 1, alignSelf: 'stretch', backgroundColor: t.border, marginHorizontal: 10 },
+  pieColTitle: { fontSize: 12, fontWeight: '800', color: t.textSecondary, marginBottom: 8 },
   pieLegendList: { width: '100%', marginTop: 10, gap: 4 },
   pieLegendRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   pieLegendDot: { width: 8, height: 8, borderRadius: 4 },
-  pieLegendName: { flex: 1, fontSize: 11, fontWeight: '600', color: '#475569' },
-  pieLegendVal: { fontSize: 11, fontWeight: '700', color: '#0f172a' },
+  pieLegendName: { flex: 1, fontSize: 11, fontWeight: '600', color: t.textMuted },
+  pieLegendVal: { fontSize: 11, fontWeight: '700', color: t.text },
 
-  errorBanner: { backgroundColor: '#fef3c7', padding: 10, borderRadius: 8, marginBottom: 10, borderWidth: 1, borderColor: '#fde68a' },
-  errorBannerText: { fontSize: 11, color: '#92400e', fontWeight: '700' },
-  errorBannerSub: { fontSize: 11, color: '#b45309', marginTop: 2 }
+  errorBanner: { backgroundColor: t.warnTint, padding: 10, borderRadius: 8, marginBottom: 10, borderWidth: 1, borderColor: t.warnBorder },
+  errorBannerText: { fontSize: 11, color: t.warn, fontWeight: '700' },
+  errorBannerSub: { fontSize: 11, color: t.warn, marginTop: 2 },
+
+  toastBanner: { backgroundColor: t.accent, borderRadius: 12, paddingVertical: 8, paddingHorizontal: 12, marginBottom: 10 },
+  toastText: { color: '#ffffff', fontSize: 12, fontWeight: '800', textAlign: 'center' },
+  editTapHint: { fontSize: 11, color: t.textSubtle },
+  mealFooterBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: t.border },
+  mealFooterHint: { fontSize: 11, color: t.textSubtle, fontStyle: 'italic' },
+  saveFavBtn: { backgroundColor: t.warnTint, borderWidth: 1, borderColor: t.warnBorder, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
+  saveFavBtnText: { fontSize: 11, fontWeight: '800', color: t.warn },
+  favComboCard: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: t.border },
+  cardDescText: { fontSize: 12, color: t.textMuted, lineHeight: 18 }
 });

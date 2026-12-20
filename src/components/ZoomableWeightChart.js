@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { StyleSheet, Text, View, ScrollView, TouchableOpacity, Modal, SafeAreaView } from 'react-native';
 import { getLocalTodayStr, addLocalDaysStr, toLocalDateStr } from '../utils/dateUtils';
+import { useAppTheme } from '../theme/useAppTheme';
 
 const RANGE_OPTIONS = [
   { key: '7d', label: '7D', days: 7 },
@@ -41,7 +42,8 @@ function ChartCanvas({
   selectedId,
   onSelectId,
   plotHeight,
-  containerWidth
+  containerWidth,
+  theme
 }) {
   const scrollRef = useRef(null);
   const pinchStateRef = useRef({ active: false, startDist: 0, startZoom: 1 });
@@ -146,13 +148,13 @@ function ChartCanvas({
         <View style={{ width: canvasWidth }}>
           <View style={[styles.plotBox, { width: canvasWidth, height: plotHeight }]}>
             {/* Horizontal Gridlines */}
-            <View style={[styles.gridLine, { top: padTop }]} />
-            <View style={[styles.gridLine, { top: padTop + innerHeight / 2 }]} />
-            <View style={[styles.gridLine, { top: padTop + innerHeight }]} />
+            <View style={[styles.gridLine, { top: padTop, borderBottomColor: theme.cardSoft }]} />
+            <View style={[styles.gridLine, { top: padTop + innerHeight / 2, borderBottomColor: theme.cardSoft }]} />
+            <View style={[styles.gridLine, { top: padTop + innerHeight, borderBottomColor: theme.cardSoft }]} />
 
             {/* Goal Target Reference Line */}
-            <View style={[styles.goalLine, { top: goalY }]}>
-              <Text style={styles.goalTag}>Goal {goalWeight}</Text>
+            <View style={[styles.goalLine, { top: goalY, borderColor: theme.accentBright }]}>
+              <Text style={[styles.goalTag, { backgroundColor: theme.accentTint, color: theme.accent }]}>Goal {goalWeight}</Text>
             </View>
 
             {/* Connecting Trend Line Segments */}
@@ -215,8 +217,8 @@ function ChartCanvas({
                     <Text
                       style={[
                         styles.pointLabel,
-                        { top: Math.max(2, y - 16) },
-                        isSelected && styles.pointLabelActive
+                        { top: Math.max(2, y - 16), color: theme.textMuted },
+                        isSelected && { color: theme.accent, fontWeight: '800', fontSize: 10 }
                       ]}
                     >
                       {pt.weight}
@@ -226,8 +228,20 @@ function ChartCanvas({
                   <View
                     style={[
                       styles.dot,
-                      { left: effectiveColWidth / 2 - (isSelected ? 6 : 4.5), top: y - (isSelected ? 6 : 4.5) },
-                      isSelected && styles.dotActive
+                      {
+                        left: effectiveColWidth / 2 - (isSelected ? 6 : 4.5),
+                        top: y - (isSelected ? 6 : 4.5),
+                        backgroundColor: theme.card,
+                        borderColor: theme.accent
+                      },
+                      isSelected && {
+                        width: 12,
+                        height: 12,
+                        borderRadius: 6,
+                        backgroundColor: theme.accent,
+                        borderColor: theme.card,
+                        borderWidth: 2
+                      }
                     ]}
                   />
                 </TouchableOpacity>
@@ -246,7 +260,7 @@ function ChartCanvas({
               return (
                 <View key={`lbl_${pt.id || pt.date}`} style={{ width: effectiveColWidth, alignItems: 'center' }}>
                   {showDate && (
-                    <Text style={[styles.xAxisText, selectedId === pt.id && styles.xAxisTextActive]}>
+                    <Text style={[styles.xAxisText, { color: theme.textSubtle }, selectedId === pt.id && { color: theme.text, fontWeight: '800' }]}>
                       {pt.date.slice(5)}
                     </Text>
                   )}
@@ -261,6 +275,7 @@ function ChartCanvas({
 }
 
 export default function ZoomableWeightChart({ sortedAsc, goalWeight }) {
+  const theme = useAppTheme();
   const [chartRange, setChartRange] = useState('all');
   const [zoom, setZoom] = useState(1);
   const [selectedPointId, setSelectedPointId] = useState(null);
@@ -298,57 +313,57 @@ export default function ZoomableWeightChart({ sortedAsc, goalWeight }) {
     <View>
       <View style={styles.headerRow}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.title}>Weight Trend</Text>
+          <Text style={[styles.title, { color: theme.text }]}>Weight Trend</Text>
           {selectedPoint ? (
-            <Text style={styles.subtext}>
+            <Text style={[styles.subtext, { color: theme.textMuted }]}>
               {formatShortDate(selectedPoint.date)} ({selectedPoint.date}):{' '}
-              <Text style={styles.subtextBold}>{selectedPoint.weight} lbs</Text>
+              <Text style={[styles.subtextBold, { color: theme.text }]}>{selectedPoint.weight} lbs</Text>
               {pointDiff !== null ? (
-                <Text style={{ color: pointDiff <= 0 ? '#059669' : '#dc2626', fontWeight: '700' }}>
+                <Text style={{ color: pointDiff <= 0 ? theme.accent : theme.danger, fontWeight: '700' }}>
                   {' '}({pointDiff > 0 ? `+${pointDiff}` : pointDiff})
                 </Text>
               ) : null}
             </Text>
           ) : (
-            <Text style={styles.subtext}>Pinch graph or use +/- to zoom</Text>
+            <Text style={[styles.subtext, { color: theme.textMuted }]}>Pinch graph or use +/- to zoom</Text>
           )}
         </View>
 
         <TouchableOpacity
-          style={styles.expandBtn}
+          style={[styles.expandBtn, { backgroundColor: theme.cardSoft }]}
           onPress={() => setExpanded(!isModal)}
         >
-          <Text style={styles.expandBtnText}>{isModal ? '✕ Close' : '⤢ Expand'}</Text>
+          <Text style={[styles.expandBtnText, { color: theme.textSecondary }]}>{isModal ? '✕ Close' : '⤢ Expand'}</Text>
         </TouchableOpacity>
       </View>
 
       {/* Range Pills + Zoom Toolbar */}
       <View style={styles.toolbarRow}>
-        <View style={styles.rangePills}>
+        <View style={[styles.rangePills, { backgroundColor: theme.cardSoft }]}>
           {RANGE_OPTIONS.map(opt => {
             const active = chartRange === opt.key;
             return (
               <TouchableOpacity
                 key={opt.key}
-                style={[styles.rangePill, active && styles.rangePillActive]}
+                style={[styles.rangePill, active && { backgroundColor: theme.selectedPill }]}
                 onPress={() => setChartRange(opt.key)}
               >
-                <Text style={[styles.rangePillText, active && styles.rangePillTextActive]}>{opt.label}</Text>
+                <Text style={[styles.rangePillText, { color: theme.textMuted }, active && styles.rangePillTextActive]}>{opt.label}</Text>
               </TouchableOpacity>
             );
           })}
         </View>
 
-        <View style={styles.zoomBar}>
+        <View style={[styles.zoomBar, { backgroundColor: theme.cardAlt, borderColor: theme.border }]}>
           <TouchableOpacity style={styles.zoomBtn} onPress={() => setZoom(clampZoom(zoom - 0.5))}>
-            <Text style={styles.zoomBtnText}>−</Text>
+            <Text style={[styles.zoomBtnText, { color: theme.text }]}>−</Text>
           </TouchableOpacity>
-          <Text style={styles.zoomValue}>{zoom.toFixed(1)}x</Text>
+          <Text style={[styles.zoomValue, { color: theme.textSecondary }]}>{zoom.toFixed(1)}x</Text>
           <TouchableOpacity style={styles.zoomBtn} onPress={() => setZoom(clampZoom(zoom + 0.5))}>
-            <Text style={styles.zoomBtnText}>+</Text>
+            <Text style={[styles.zoomBtnText, { color: theme.text }]}>+</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.fitBtn} onPress={handleFitZoom}>
-            <Text style={styles.fitBtnText}>Fit</Text>
+          <TouchableOpacity style={[styles.fitBtn, { backgroundColor: theme.accentTint }]} onPress={handleFitZoom}>
+            <Text style={[styles.fitBtnText, { color: theme.accent }]}>Fit</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -357,13 +372,13 @@ export default function ZoomableWeightChart({ sortedAsc, goalWeight }) {
 
   return (
     <View
-      style={styles.card}
+      style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
       onLayout={(e) => setContainerWidth(e.nativeEvent.layout.width - 32)}
     >
       {renderControls(false)}
 
       {chartPoints.length === 0 ? (
-        <Text style={styles.emptyText}>Log at least one weigh-in to plot your trend.</Text>
+        <Text style={[styles.emptyText, { color: theme.textSubtle }]}>Log at least one weigh-in to plot your trend.</Text>
       ) : (
         <>
           <ChartCanvas
@@ -375,8 +390,9 @@ export default function ZoomableWeightChart({ sortedAsc, goalWeight }) {
             onSelectId={setSelectedPointId}
             plotHeight={175}
             containerWidth={containerWidth}
+            theme={theme}
           />
-          <Text style={styles.hintText}>
+          <Text style={[styles.hintText, { color: theme.textSubtle }]}>
             Pinch to zoom • Swipe left/right to pan ({chartPoints.length} points)
           </Text>
         </>
@@ -384,7 +400,7 @@ export default function ZoomableWeightChart({ sortedAsc, goalWeight }) {
 
       {/* Fullscreen Expanded Graph Modal */}
       <Modal visible={expanded} animationType="slide" onRequestClose={() => setExpanded(false)}>
-        <SafeAreaView style={styles.modalSafe}>
+        <SafeAreaView style={[styles.modalSafe, { backgroundColor: theme.bg }]}>
           <View style={styles.modalBody}>
             {renderControls(true)}
             {chartPoints.length > 0 && (
@@ -398,8 +414,9 @@ export default function ZoomableWeightChart({ sortedAsc, goalWeight }) {
                   onSelectId={setSelectedPointId}
                   plotHeight={320}
                   containerWidth={containerWidth + 24}
+                  theme={theme}
                 />
-                <Text style={styles.hintText}>
+                <Text style={[styles.hintText, { color: theme.textSubtle }]}>
                   Pinch with two fingers to zoom • Drag horizontally to inspect history
                 </Text>
               </View>

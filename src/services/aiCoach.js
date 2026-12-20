@@ -1,3 +1,5 @@
+import { VERIFIED_FOOD_DB } from '../constants/foodDb';
+
 export const DEFAULT_AI_API_KEY = (process.env.EXPO_PUBLIC_AI_API_KEY || '').trim();
 const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-2.0-flash'];
 
@@ -212,4 +214,109 @@ export async function fetchAICoachReply({ aiConfig, systemContext, messages, que
     });
   }
   return rawReply ? cleanAiMarkdown(rawReply) : null;
+}
+
+function normalizeParsedItem(item, idx) {
+  return {
+    id: `ai_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+    name: String(item?.name || 'Food Item').trim(),
+    serving: String(item?.serving || '1 serving').trim(),
+    calories: Math.max(0, Math.round(Number(item?.calories) || 0)),
+    protein: Math.max(0, Math.round((Number(item?.protein) || 0) * 10) / 10),
+    carbs: Math.max(0, Math.round((Number(item?.carbs) || 0) * 10) / 10),
+    fat: Math.max(0, Math.round((Number(item?.fat) || 0) * 10) / 10),
+    fiber: Math.max(0, Math.round((Number(item?.fiber) || 0) * 10) / 10),
+    sodium: Math.max(0, Math.round(Number(item?.sodium) || 0)),
+    brand: 'AI Parsed'
+  };
+}
+
+function parseMealLocallyFallback(mealText) {
+  const chunks = String(mealText || '')
+    .split(/,|;|\band\b|\n/gi)
+    .map(s => s.trim())
+    .filter(s => s.length >= 2);
+
+  const results = [];
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
+    const qtyMatch = chunk.match(/^(\d+(?:\.\d+)?)\s+/);
+    const mult = qtyMatch ? Math.min(8, Math.max(0.25, parseFloat(qtyMatch[1]))) : 1;
+    const cleanTerm = chunk.replace(/^\d+(?:\.\d+)?\s+/, '').toLowerCase();
+    const words = cleanTerm.split(/\s+/).filter(w => w.length >= 3);
+
+    let bestMatch = null;
+    let bestScore = 0;
+    for (const food of VERIFIED_FOOD_DB) {
+      const hay = `${food.name} ${food.brand || ''}`.toLowerCase();
+      let score = 0;
+      if (hay.includes(cleanTerm)) score += 5;
+      for (const w of words) {
+        if (hay.includes(w)) score += 1;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestMatch = food;
+      }
+    }
+
+    if (bestMatch && bestScore > 0) {
+      results.push(normalizeParsedItem({
+        name: mult === 1 ? bestMatch.name : `${bestMatch.name} (${mult}x)`,
+        serving: bestMatch.serving,
+        calories: bestMatch.calories * mult,
+        protein: bestMatch.protein * mult,
+        carbs: bestMatch.carbs * mult,
+        fat: bestMatch.fat * mult,
+        fiber: (bestMatch.fiber || 0) * mult,
+        sodium: (bestMatch.sodium || 0) * mult
+      }, i));
+    }
+  }
+  return results;
+}
+
+/**
+ * Parses natural-language food text into structured macro items using AI (with offline DB fallback).
+ */
+export async function parseMealTextWithAI({ aiConfig, mealText }) {
+  const cleanText = String(mealText || '').trim();
+  if (!cleanText) return { items: [], source: 'empty' };
+
+  const key = (aiConfig?.apiKey || '').trim();
+  if (key) {
+    try {
+      const systemContext = `You are a precision nutrition data extractor.
+Return ONLY a valid JSON array of objects for each food described by the user. Do not wrap in markdown or add explanation.
+Each object must use these exact keys:
+{"name": string, "serving": string, "calories": number, "protein": number, "carbs": number, "fat": number, "fiber": number, "sodium": number}`;
+      const raw = await fetchAICoachReply({
+        aiConfig,
+        systemContext,
+        messages: [],
+        query: cleanText
+      });
+
+      if (raw) {
+        const start = raw.indexOf('[');
+        const end = raw.lastIndexOf(']');
+        if (start !== -1 && end > start) {
+          const parsedArr = JSON.parse(raw.slice(start, end + 1));
+          if (Array.isArray(parsedArr) && parsedArr.length > 0) {
+            return {
+              items: parsedArr.map(normalizeParsedItem),
+              source: 'ai'
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall back to local food DB matching below
+    }
+  }
+
+  return {
+    items: parseMealLocallyFallback(cleanText),
+    source: 'local'
+  };
 }

@@ -15,7 +15,8 @@ export const HEALTHKIT_READ_TYPES = [
   'HKQuantityTypeIdentifierRestingHeartRate',
   'HKQuantityTypeIdentifierHeartRateVariabilitySDNN',
   'HKQuantityTypeIdentifierVO2Max',
-  'HKCharacteristicTypeIdentifierDateOfBirth'
+  'HKCharacteristicTypeIdentifierDateOfBirth',
+  'HKCategoryTypeIdentifierSleepAnalysis'
 ];
 
 export const HEALTHKIT_WRITE_TYPES = [
@@ -237,6 +238,119 @@ async function queryRecentEnergyHistory(hk, baseDateStr, days = 7) {
   }));
 }
 
+function sumMergedMinutes(intervals) {
+  if (!intervals || intervals.length === 0) return 0;
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0]);
+  let totalMs = 0;
+  let curStart = sorted[0][0];
+  let curEnd = sorted[0][1];
+  for (let i = 1; i < sorted.length; i++) {
+    const [s, e] = sorted[i];
+    if (s <= curEnd) {
+      if (e > curEnd) curEnd = e;
+    } else {
+      totalMs += curEnd - curStart;
+      curStart = s;
+      curEnd = e;
+    }
+  }
+  totalMs += curEnd - curStart;
+  return Math.round(totalMs / 60000);
+}
+
+async function queryRecentSleepHistory(hk, baseDateStr, days = 7) {
+  const anchor = baseDateStr ? new Date(`${baseDateStr}T12:00:00`) : new Date();
+  const dates = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(anchor);
+    d.setDate(d.getDate() - i);
+    dates.push(toDateStr(d));
+  }
+  const emptyList = () => dates.map(date => ({
+    date,
+    hours: 0,
+    deepMins: 0,
+    remMins: 0,
+    coreMins: 0,
+    awakeMins: 0,
+    inBedMins: 0,
+    efficiencyPct: 0,
+    stagesAvailable: false
+  }));
+
+  if (typeof hk.queryCategorySamples !== 'function') {
+    return emptyList();
+  }
+
+  try {
+    const firstDate = dates[0];
+    const startDate = new Date(`${firstDate}T00:00:00`);
+    startDate.setDate(startDate.getDate() - 1);
+    startDate.setHours(18, 0, 0, 0);
+    const endDate = new Date(`${baseDateStr || toDateStr(new Date())}T18:00:00`);
+
+    const samples = await hk.queryCategorySamples('HKCategoryTypeIdentifierSleepAnalysis', {
+      filter: { date: { startDate, endDate } },
+      limit: 0,
+      ascending: true
+    });
+
+    const buckets = new Map();
+    for (const d of dates) {
+      buckets.set(d, { asleep: [], core: [], deep: [], rem: [], awake: [], inBed: [] });
+    }
+
+    for (const sample of samples || []) {
+      const sMs = new Date(sample?.startDate).getTime();
+      const eMs = new Date(sample?.endDate).getTime();
+      if (!sMs || !eMs || eMs <= sMs) continue;
+
+      const endLocal = new Date(eMs);
+      // Bedtime intervals ending after 6 PM belong to next morning's wake date
+      const wakeDate = new Date(endLocal);
+      if (endLocal.getHours() >= 18) {
+        wakeDate.setDate(wakeDate.getDate() + 1);
+      }
+      const wakeKey = toDateStr(wakeDate);
+      const b = buckets.get(wakeKey);
+      if (!b) continue;
+
+      const val = Number(sample?.value);
+      const pair = [sMs, eMs];
+      if (val === 0) b.inBed.push(pair);
+      else if (val === 2) b.awake.push(pair);
+      else if (val === 3) { b.core.push(pair); b.asleep.push(pair); }
+      else if (val === 4) { b.deep.push(pair); b.asleep.push(pair); }
+      else if (val === 5) { b.rem.push(pair); b.asleep.push(pair); }
+      else if (val === 1) b.asleep.push(pair);
+    }
+
+    return dates.map(date => {
+      const b = buckets.get(date);
+      const asleepMins = sumMergedMinutes(b.asleep);
+      const coreMins = sumMergedMinutes(b.core);
+      const deepMins = sumMergedMinutes(b.deep);
+      const remMins = sumMergedMinutes(b.rem);
+      const awakeMins = sumMergedMinutes(b.awake);
+      const inBedMins = Math.max(asleepMins + awakeMins, sumMergedMinutes(b.inBed));
+      const efficiencyPct = inBedMins > 0 ? Math.min(100, Math.round((asleepMins / inBedMins) * 100)) : (asleepMins > 0 ? 90 : 0);
+      return {
+        date,
+        hours: round1(asleepMins / 60),
+        deepMins,
+        remMins,
+        coreMins,
+        awakeMins,
+        inBedMins,
+        efficiencyPct,
+        stagesAvailable: deepMins > 0 || remMins > 0
+      };
+    });
+  } catch {
+    return emptyList();
+  }
+}
+
 export async function syncFromAppleHealth(dateStr) {
   const availability = getAppleHealthAvailability();
   if (!availability.supported) return null;
@@ -258,6 +372,7 @@ export async function syncFromAppleHealth(dateStr) {
     weightSamples,
     weeklySteps,
     weeklyEnergy,
+    weeklySleep,
     bodyFatSample,
     bmiSample,
     heightSample,
@@ -275,6 +390,7 @@ export async function syncFromAppleHealth(dateStr) {
     queryAllWeightSamples(hk),
     queryRecentStepsHistory(hk, dateStr, 7),
     queryRecentEnergyHistory(hk, dateStr, 7),
+    queryRecentSleepHistory(hk, dateStr, 7),
     hk.getMostRecentQuantitySample('HKQuantityTypeIdentifierBodyFatPercentage', '%').catch(() => null),
     hk.getMostRecentQuantitySample('HKQuantityTypeIdentifierBodyMassIndex', 'count').catch(() => null),
     hk.getMostRecentQuantitySample('HKQuantityTypeIdentifierHeight', 'in').catch(() => null),
@@ -317,6 +433,8 @@ export async function syncFromAppleHealth(dateStr) {
     weightSamples,
     weeklySteps,
     weeklyEnergy,
+    weeklySleep,
+    sleep: weeklySleep[weeklySleep.length - 1] || null,
     bodyFatPct,
     bmi,
     heightInches,
@@ -404,6 +522,7 @@ export function mergeAppleHealthData(appState, dateStr, healthData) {
     distanceMiles: healthData.distanceMiles || 0,
     exerciseMinutes: healthData.exerciseMinutes || 0,
     waterMl: healthData.waterMl || 0,
+    sleep: healthData.sleep?.hours > 0 ? healthData.sleep : (clonedDay.appleHealth?.sleep || null),
     syncedAt: healthData.syncedAt
   };
   if ((healthData.waterMl || 0) > (clonedDay.water || 0)) {
@@ -488,6 +607,9 @@ export function mergeAppleHealthData(appState, dateStr, healthData) {
         weeklyEnergy: Array.isArray(healthData.weeklyEnergy) && healthData.weeklyEnergy.length > 0
           ? healthData.weeklyEnergy
           : (prevProfile.appleHealth?.weeklyEnergy || []),
+        weeklySleep: Array.isArray(healthData.weeklySleep) && healthData.weeklySleep.length > 0
+          ? healthData.weeklySleep
+          : (prevProfile.appleHealth?.weeklySleep || []),
         bodyMetrics: {
           bodyFatPct: healthData.bodyFatPct ?? prevProfile.appleHealth?.bodyMetrics?.bodyFatPct ?? null,
           bmi: healthData.bmi ?? prevProfile.appleHealth?.bodyMetrics?.bmi ?? null,

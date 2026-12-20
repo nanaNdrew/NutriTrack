@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity, Modal } from 'react-native';
+import { useAppTheme } from '../theme/useAppTheme';
 
 const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 
@@ -26,6 +27,7 @@ export default function CalendarPickerModal({
   onSelectDate,
   onClose
 }) {
+  const theme = useAppTheme();
   const initialParts = parseDateParts(selectedDate || todayStr);
   const [viewYear, setViewYear] = useState(initialParts.year);
   const [viewMonth, setViewMonth] = useState(initialParts.month);
@@ -85,39 +87,39 @@ export default function CalendarPickerModal({
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <View style={styles.overlay}>
-        <View style={styles.sheet}>
+      <View style={[styles.overlay, { backgroundColor: theme.overlay }]}>
+        <View style={[styles.sheet, { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border }]}>
           <View style={styles.headerRow}>
-            <Text style={styles.headerTitle}>Select Date</Text>
+            <Text style={[styles.headerTitle, { color: theme.text }]}>Select Date</Text>
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <TouchableOpacity
-                style={styles.todayBtn}
+                style={[styles.todayBtn, { backgroundColor: theme.accentTint }]}
                 onPress={() => {
                   onSelectDate(todayStr);
                   onClose();
                 }}
               >
-                <Text style={styles.todayBtnText}>Today</Text>
+                <Text style={[styles.todayBtnText, { color: theme.accent }]}>Today</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.closeBtn} onPress={onClose}>
-                <Text style={styles.closeBtnText}>✕</Text>
+              <TouchableOpacity style={[styles.closeBtn, { backgroundColor: theme.cardSoft }]} onPress={onClose}>
+                <Text style={[styles.closeBtnText, { color: theme.textSecondary }]}>✕</Text>
               </TouchableOpacity>
             </View>
           </View>
 
-          <View style={styles.monthBar}>
-            <TouchableOpacity style={styles.navBtn} onPress={() => shiftMonth(-1)}>
-              <Text style={styles.navBtnText}>◀</Text>
+          <View style={[styles.monthBar, { backgroundColor: theme.cardAlt }]}>
+            <TouchableOpacity style={[styles.navBtn, { backgroundColor: theme.card, borderColor: theme.border }]} onPress={() => shiftMonth(-1)}>
+              <Text style={[styles.navBtnText, { color: theme.accent }]}>◀</Text>
             </TouchableOpacity>
-            <Text style={styles.monthTitle}>{monthLabel}</Text>
-            <TouchableOpacity style={styles.navBtn} onPress={() => shiftMonth(1)}>
-              <Text style={styles.navBtnText}>▶</Text>
+            <Text style={[styles.monthTitle, { color: theme.text }]}>{monthLabel}</Text>
+            <TouchableOpacity style={[styles.navBtn, { backgroundColor: theme.card, borderColor: theme.border }]} onPress={() => shiftMonth(1)}>
+              <Text style={[styles.navBtnText, { color: theme.accent }]}>▶</Text>
             </TouchableOpacity>
           </View>
 
           <View style={styles.weekdayRow}>
             {WEEKDAYS.map(w => (
-              <Text key={w} style={styles.weekdayText}>{w}</Text>
+              <Text key={w} style={[styles.weekdayText, { color: theme.textSubtle }]}>{w}</Text>
             ))}
           </View>
 
@@ -133,8 +135,8 @@ export default function CalendarPickerModal({
                   key={cell.key}
                   style={[
                     styles.cell,
-                    isToday && !isSelected && styles.cellToday,
-                    isSelected && styles.cellSelected
+                    isToday && !isSelected && [styles.cellToday, { borderColor: theme.accentBright }],
+                    isSelected && { backgroundColor: theme.selectedPill }
                   ]}
                   onPress={() => {
                     onSelectDate(cell.dateKey);
@@ -144,7 +146,8 @@ export default function CalendarPickerModal({
                   <Text
                     style={[
                       styles.cellText,
-                      isToday && !isSelected && { color: '#059669', fontWeight: '800' },
+                      { color: theme.text },
+                      isToday && !isSelected && { color: theme.accent, fontWeight: '800' },
                       isSelected && styles.cellTextSelected
                     ]}
                   >
@@ -153,7 +156,7 @@ export default function CalendarPickerModal({
                   <View
                     style={[
                       styles.cellDot,
-                      cell.hasFoods && { backgroundColor: isSelected ? '#6ee7b7' : '#10b981' }
+                      cell.hasFoods && { backgroundColor: isSelected ? '#ffffff' : theme.accentBright }
                     ]}
                   />
                 </TouchableOpacity>
@@ -161,9 +164,9 @@ export default function CalendarPickerModal({
             })}
           </View>
 
-          <View style={styles.legendRow}>
-            <View style={styles.legendDot} />
-            <Text style={styles.legendText}>Green dot indicates days with logged food</Text>
+          <View style={[styles.legendRow, { borderTopColor: theme.border }]}>
+            <View style={[styles.legendDot, { backgroundColor: theme.accentBright }]} />
+            <Text style={[styles.legendText, { color: theme.textMuted }]}>Green dot indicates days with logged food</Text>
           </View>
         </View>
       </View>

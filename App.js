@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import { NavigationContainer } from '@react-navigation/native';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Text } from 'react-native';
+import { NavigationContainer, DefaultTheme, DarkTheme } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
@@ -13,6 +13,7 @@ import SettingsScreen from './src/screens/SettingsScreen';
 import { DEFAULT_AI_API_KEY, detectAIProvider } from './src/services/aiCoach';
 import { DEFAULT_USDA_KEY } from './src/services/usdaFoodApi';
 import { mergeMyNetDiaryImport } from './src/constants/mynetdiaryImport';
+import { ThemeProvider, useAppTheme } from './src/theme/useAppTheme';
 
 const Tab = createBottomTabNavigator();
 
@@ -28,6 +29,7 @@ const DEFAULT_STATE = {
     sodiumLimit: 2300,
     fiberTarget: 28,
     macroRatios: { carbs: 45, protein: 30, fat: 25 },
+    themeMode: 'system',
     aiConfig: { provider: detectAIProvider(DEFAULT_AI_API_KEY), apiKey: DEFAULT_AI_API_KEY, model: 'gpt-4o-mini' },
     usdaApiKey: DEFAULT_USDA_KEY,
     appleHealth: { connected: false, autoSync: true, lastSyncedAt: null },
@@ -40,6 +42,7 @@ const DEFAULT_STATE = {
     ]
   },
   days: {},
+  favoriteMeals: [],
   coachMessages: null,
   savedCoachChats: []
 };
@@ -89,6 +92,73 @@ function stripDemoSeededEntries(daysObj) {
 
 const INITIAL_STATE = mergeMyNetDiaryImport(DEFAULT_STATE);
 
+function AppNavigator({ appState, saveState }) {
+  const theme = useAppTheme();
+
+  const navTheme = useMemo(() => {
+    const base = theme.isDark ? DarkTheme : DefaultTheme;
+    return {
+      ...base,
+      dark: theme.isDark,
+      colors: {
+        ...base.colors,
+        primary: theme.accent,
+        background: theme.bg,
+        card: theme.tabBarBg,
+        text: theme.text,
+        border: theme.border
+      }
+    };
+  }, [theme]);
+
+  return (
+    <NavigationContainer theme={navTheme}>
+      <StatusBar style={theme.isDark ? 'light' : 'dark'} />
+      <Tab.Navigator
+        screenOptions={{
+          headerStyle: { backgroundColor: theme.headerBg, shadowColor: theme.border, borderBottomColor: theme.border },
+          headerTitleStyle: { fontWeight: '700', color: theme.text },
+          tabBarActiveTintColor: theme.accent,
+          tabBarInactiveTintColor: theme.textMuted,
+          tabBarStyle: {
+            paddingBottom: 6,
+            paddingTop: 6,
+            height: 60,
+            backgroundColor: theme.tabBarBg,
+            borderTopColor: theme.border
+          }
+        }}
+      >
+        <Tab.Screen
+          name="Diary"
+          children={() => <DiaryScreen appState={appState} saveState={saveState} />}
+          options={{ tabBarLabel: 'Diary', tabBarIcon: () => <Text style={{ fontSize: 18 }}>📔</Text> }}
+        />
+        <Tab.Screen
+          name="AI Coach"
+          children={() => <CoachScreen appState={appState} saveState={saveState} />}
+          options={{ tabBarLabel: 'AI Coach', tabBarIcon: () => <Text style={{ fontSize: 18 }}>🤖</Text> }}
+        />
+        <Tab.Screen
+          name="Diet Score"
+          children={() => <AnalyticsScreen appState={appState} saveState={saveState} />}
+          options={{ tabBarLabel: 'Analytics', tabBarIcon: () => <Text style={{ fontSize: 18 }}>📊</Text> }}
+        />
+        <Tab.Screen
+          name="Weight"
+          children={() => <WeightScreen appState={appState} saveState={saveState} />}
+          options={{ tabBarLabel: 'Weight', tabBarIcon: () => <Text style={{ fontSize: 18 }}>⚖️</Text> }}
+        />
+        <Tab.Screen
+          name="Settings"
+          children={() => <SettingsScreen appState={appState} saveState={saveState} />}
+          options={{ tabBarLabel: 'Settings', tabBarIcon: () => <Text style={{ fontSize: 18 }}>⚙️</Text> }}
+        />
+      </Tab.Navigator>
+    </NavigationContainer>
+  );
+}
+
 export default function App() {
   const [appState, setAppState] = useState(INITIAL_STATE);
 
@@ -135,7 +205,8 @@ export default function App() {
             },
             days: {
               ...(parsed.days || {})
-            }
+            },
+            favoriteMeals: Array.isArray(parsed.favoriteMeals) ? parsed.favoriteMeals : []
           };
 
           const { cleaned: cleanedDays, changed: cleanedDemo } = stripDemoSeededEntries(hydrated.days);
@@ -166,43 +237,8 @@ export default function App() {
   };
 
   return (
-    <NavigationContainer>
-      <StatusBar style="dark" />
-      <Tab.Navigator
-        screenOptions={{
-          headerStyle: { backgroundColor: '#ffffff' },
-          headerTitleStyle: { fontWeight: '700', color: '#0f172a' },
-          tabBarActiveTintColor: '#059669',
-          tabBarInactiveTintColor: '#64748b',
-          tabBarStyle: { paddingBottom: 6, paddingTop: 6, height: 60 }
-        }}
-      >
-        <Tab.Screen
-          name="Diary"
-          children={() => <DiaryScreen appState={appState} saveState={saveState} />}
-          options={{ tabBarLabel: 'Diary', tabBarIcon: () => <Text style={{ fontSize: 18 }}>📔</Text> }}
-        />
-        <Tab.Screen
-          name="AI Coach"
-          children={() => <CoachScreen appState={appState} saveState={saveState} />}
-          options={{ tabBarLabel: 'AI Coach', tabBarIcon: () => <Text style={{ fontSize: 18 }}>🤖</Text> }}
-        />
-        <Tab.Screen
-          name="Diet Score"
-          children={() => <AnalyticsScreen appState={appState} saveState={saveState} />}
-          options={{ tabBarLabel: 'Analytics', tabBarIcon: () => <Text style={{ fontSize: 18 }}>📊</Text> }}
-        />
-        <Tab.Screen
-          name="Weight"
-          children={() => <WeightScreen appState={appState} saveState={saveState} />}
-          options={{ tabBarLabel: 'Weight', tabBarIcon: () => <Text style={{ fontSize: 18 }}>⚖️</Text> }}
-        />
-        <Tab.Screen
-          name="Settings"
-          children={() => <SettingsScreen appState={appState} saveState={saveState} />}
-          options={{ tabBarLabel: 'Settings', tabBarIcon: () => <Text style={{ fontSize: 18 }}>⚙️</Text> }}
-        />
-      </Tab.Navigator>
-    </NavigationContainer>
+    <ThemeProvider themeMode={appState.userProfile?.themeMode || 'system'}>
+      <AppNavigator appState={appState} saveState={saveState} />
+    </ThemeProvider>
   );
 }
