@@ -1,4 +1,22 @@
 export const VERIFIED_FOOD_DB = [
+  // --- MYNETDIARY FREQUENT FOODS (IMPORTED FROM SUMMARY) ---
+  { id: 'mnd_db1', name: 'Boneless Skinless Chicken Drumsticks', brand: 'Tyson', category: 'protein', serving: '4 oz (113g)', calories: 131, carbs: 0, protein: 21.3, fat: 5, fiber: 0, sodium: 96 },
+  { id: 'mnd_db2', name: 'Classic Nigerian Jollof Rice', brand: 'Homemade', category: 'meals', serving: '1 cup (158g)', calories: 240, carbs: 47, protein: 4, fat: 4, fiber: 2, sodium: 0 },
+  { id: 'mnd_db3', name: 'Plain Greek Non Fat Yogurt', brand: 'Great Value', category: 'dairy', serving: '2/3 cup (169g)', calories: 100, carbs: 7, protein: 17, fat: 0, fiber: 0, sodium: 50 },
+  { id: 'mnd_db4', name: 'Hydrolyzed Collagen Peptides (Unflavored)', brand: 'Fernes', category: 'protein', serving: '1 scoop (10g)', calories: 35, carbs: 0, protein: 9, fat: 0, fiber: 0, sodium: 40 },
+  { id: 'mnd_db5', name: '1% Milkfat Lowfat Grade A Milk (Vit A & D)', brand: 'Great Value', category: 'dairy', serving: '1 cup (240ml)', calories: 100, carbs: 12, protein: 8, fat: 3, fiber: 0, sodium: 110 },
+  { id: 'mnd_db6', name: '2% Reduced Fat Milk (Vit A & D)', brand: 'Great Value', category: 'dairy', serving: '1 cup (240ml)', calories: 130, carbs: 12, protein: 8, fat: 5, fiber: 0, sodium: 130 },
+  { id: 'mnd_db7', name: 'Banana Protein Shake', brand: 'Lean Body', category: 'protein', serving: '1 bottle (500ml)', calories: 260, carbs: 5, protein: 40, fat: 9, fiber: 0, sodium: 360 },
+  { id: 'mnd_db8', name: 'Wild Caught Chunk Light Tuna in Water', brand: 'Walmart / Great Value', category: 'protein', serving: '1 can (113g)', calories: 130, carbs: 0, protein: 30, fat: 1, fiber: 0, sodium: 250 },
+  { id: 'mnd_db9', name: 'Sweet Green Peas', brand: 'Great Value', category: 'vegetables', serving: '1.75 cup (298g)', calories: 210, carbs: 35, protein: 10, fat: 0, fiber: 8, sodium: 263 },
+  { id: 'mnd_db10', name: 'Oatmeal / Rolled Oats (Cooked, Unsalted)', brand: 'Standard', category: 'grains', serving: '1 cup (234g)', calories: 166, carbs: 28, protein: 6, fat: 4, fiber: 4, sodium: 9 },
+  { id: 'mnd_db11', name: 'White Enriched Bread', brand: 'Great Value', category: 'grains', serving: '2 slices (52g)', calories: 140, carbs: 26, protein: 6, fat: 1, fiber: 1, sodium: 270 },
+  { id: 'mnd_db12', name: 'Sandwich Bread', brand: 'Standard', category: 'grains', serving: '2 slices (56g)', calories: 141, carbs: 24, protein: 7, fat: 2, fiber: 1.5, sodium: 254 },
+  { id: 'mnd_db13', name: 'Sweet Potato (Boiled, Without Skin or Salt)', brand: 'Fresh Produce', category: 'vegetables', serving: '1 medium (151g)', calories: 115, carbs: 27, protein: 2, fat: 0, fiber: 3.8, sodium: 41 },
+  { id: 'mnd_db14', name: 'Whole Egg (Hard Boiled)', brand: 'Standard', category: 'protein', serving: '1 large (50g)', calories: 78, carbs: 0.5, protein: 6.3, fat: 5.3, fiber: 0, sodium: 62 },
+  { id: 'mnd_db15', name: 'Creamy Stripes Peanut Butter & Grape Jelly', brand: 'Great Value', category: 'fats', serving: '1/3 serving (18g)', calories: 83, carbs: 10, protein: 2, fat: 5, fiber: 0.5, sodium: 30 },
+  { id: 'mnd_db16', name: 'Eggo Chocolatey Chip Waffles', brand: 'Kellogg\'s', category: 'grains', serving: '2 waffles (70g)', calories: 200, carbs: 32, protein: 3, fat: 7, fiber: 1, sodium: 320 },
+
   // --- POULTRY & MEATS ---
   { id: 'db1', name: 'Chicken Breast (Cooked, Skinless)', brand: 'USDA Standard', category: 'protein', serving: '4 oz (113g)', calories: 187, carbs: 0, protein: 35, fat: 4, fiber: 0, sodium: 84 },
   { id: 'db2', name: 'Chicken Thigh (Cooked, Skinless)', brand: 'USDA Standard', category: 'protein', serving: '4 oz (113g)', calories: 232, carbs: 0, protein: 28, fat: 12.5, fiber: 0, sodium: 95 },

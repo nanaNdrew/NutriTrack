@@ -12,21 +12,25 @@ import WeightScreen from './src/screens/WeightScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
 import { DEFAULT_AI_API_KEY, detectAIProvider } from './src/services/aiCoach';
 import { DEFAULT_USDA_KEY } from './src/services/usdaFoodApi';
+import { mergeMyNetDiaryImport } from './src/constants/mynetdiaryImport';
 
 const Tab = createBottomTabNavigator();
 
 const DEFAULT_STATE = {
   userProfile: {
+    age: 28,
     weight: 174.5,
     startWeight: 182.0,
     goalWeight: 165.0,
     calorieBudget: 2000,
     waterTarget: 2500,
+    stepGoal: 10000,
     sodiumLimit: 2300,
     fiberTarget: 28,
     macroRatios: { carbs: 45, protein: 30, fat: 25 },
     aiConfig: { provider: detectAIProvider(DEFAULT_AI_API_KEY), apiKey: DEFAULT_AI_API_KEY, model: 'gpt-4o-mini' },
     usdaApiKey: DEFAULT_USDA_KEY,
+    appleHealth: { connected: false, autoSync: true, lastSyncedAt: null },
     nutritionix: { appId: '', apiKey: '' },
     weightHistory: [
       { id: 'w1', date: '2026-11-01', weight: 182.0 },
@@ -59,8 +63,10 @@ const DEFAULT_STATE = {
   }
 };
 
+const INITIAL_STATE = mergeMyNetDiaryImport(DEFAULT_STATE);
+
 export default function App() {
-  const [appState, setAppState] = useState(DEFAULT_STATE);
+  const [appState, setAppState] = useState(INITIAL_STATE);
 
   useEffect(() => {
     async function loadData() {
@@ -93,6 +99,10 @@ export default function App() {
               usdaApiKey: (parsed.userProfile?.usdaApiKey && parsed.userProfile.usdaApiKey !== 'DEMO_KEY')
                 ? parsed.userProfile.usdaApiKey
                 : DEFAULT_USDA_KEY,
+              appleHealth: {
+                ...DEFAULT_STATE.userProfile.appleHealth,
+                ...(parsed.userProfile?.appleHealth || {})
+              },
               nutritionix: {
                 ...DEFAULT_STATE.userProfile.nutritionix,
                 ...(parsed.userProfile?.nutritionix || {})
@@ -105,9 +115,10 @@ export default function App() {
             }
           };
 
-          setAppState(hydrated);
-          if (!isValidAiKey) {
-            await AsyncStorage.setItem('nutritrack_mobile_state', JSON.stringify(hydrated));
+          const finalState = mergeMyNetDiaryImport(hydrated);
+          setAppState(finalState);
+          if (!isValidAiKey || finalState !== hydrated) {
+            await AsyncStorage.setItem('nutritrack_mobile_state', JSON.stringify(finalState));
           }
         }
       } catch (err) {
@@ -150,7 +161,7 @@ export default function App() {
         />
         <Tab.Screen
           name="Diet Score"
-          children={() => <AnalyticsScreen appState={appState} />}
+          children={() => <AnalyticsScreen appState={appState} saveState={saveState} />}
           options={{ tabBarLabel: 'Analytics', tabBarIcon: () => <Text style={{ fontSize: 18 }}>📊</Text> }}
         />
         <Tab.Screen

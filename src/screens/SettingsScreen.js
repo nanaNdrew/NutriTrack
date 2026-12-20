@@ -1,7 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { StyleSheet, Text, View, ScrollView, TextInput, TouchableOpacity } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, TextInput, TouchableOpacity, Switch } from 'react-native';
 import { DEFAULT_USDA_KEY } from '../services/usdaFoodApi';
 import { detectAIProvider, getAIProviderLabel } from '../services/aiCoach';
+import {
+  getAppleHealthAvailability,
+  connectAppleHealth,
+  syncFromAppleHealth,
+  mergeAppleHealthData
+} from '../services/appleHealth';
 
 const ACTIVITY_LEVELS = [
   { key: 'sedentary', label: 'Sedentary (Desk Job)', factor: 1.2 },
@@ -34,12 +40,66 @@ export default function SettingsScreen({ appState, saveState }) {
   const [nixAppId, setNixAppId] = useState(userProfile.nutritionix?.appId || '');
   const [nixApiKey, setNixApiKey] = useState(userProfile.nutritionix?.apiKey || '');
 
-  const [budget, setBudget] = useState(String(userProfile.calorieBudget || 2000));
-  const [goalWeight, setGoalWeight] = useState(String(userProfile.goalWeight || 165));
+  const [budget, setBudget] = useState(String(userProfile.calorieBudget || 2017));
+  const [goalWeight, setGoalWeight] = useState(String(userProfile.goalWeight || 200));
+
+  useEffect(() => {
+    setBudget(String(userProfile.calorieBudget || 2017));
+    setGoalWeight(String(userProfile.goalWeight || 200));
+  }, [userProfile.calorieBudget, userProfile.goalWeight]);
   const [waterTarget, setWaterTarget] = useState(String(userProfile.waterTarget || 2500));
   const [fiberTarget, setFiberTarget] = useState(String(userProfile.fiberTarget || 28));
   const [sodiumLimit, setSodiumLimit] = useState(String(userProfile.sodiumLimit || 2300));
   const [savedSuccess, setSavedSuccess] = useState(false);
+
+  const healthAvailability = getAppleHealthAvailability();
+  const isHealthConnected = Boolean(userProfile.appleHealth?.connected);
+  const isHealthAutoSync = userProfile.appleHealth?.autoSync !== false;
+  const [healthBusy, setHealthBusy] = useState(false);
+  const [healthStatusMsg, setHealthStatusMsg] = useState('');
+
+  const handleAppleHealthConnectOrSync = async () => {
+    if (healthBusy) return;
+    setHealthBusy(true);
+    setHealthStatusMsg('');
+
+    try {
+      if (!isHealthConnected) {
+        const res = await connectAppleHealth();
+        if (!res.connected) {
+          setHealthStatusMsg(res.error || 'Could not connect to Apple Health.');
+          return;
+        }
+      }
+
+      const todayStr = new Date().toISOString().split('T')[0];
+      const healthData = await syncFromAppleHealth(todayStr);
+      if (healthData) {
+        saveState(mergeAppleHealthData(appState, todayStr, healthData));
+        const wCount = healthData.weightSamples?.length || 0;
+        setHealthStatusMsg(
+          `Synced: ${healthData.steps} steps, ${healthData.activeCalories} active kcal${wCount > 0 ? `, ${wCount} weigh-ins` : ''}`
+        );
+      } else {
+        setHealthStatusMsg('Connected! No Apple Health metrics found yet.');
+      }
+    } finally {
+      setHealthBusy(false);
+    }
+  };
+
+  const handleToggleHealthAutoSync = (value) => {
+    saveState({
+      ...appState,
+      userProfile: {
+        ...userProfile,
+        appleHealth: {
+          ...(userProfile.appleHealth || {}),
+          autoSync: value
+        }
+      }
+    });
+  };
 
   // TDEE Calculator state
   const [calcOpen, setCalcOpen] = useState(false);
@@ -73,13 +133,28 @@ export default function SettingsScreen({ appState, saveState }) {
     setCalcResult({
       bmr: Math.round(bmr),
       tdee,
-      targetCalories
+      targetCalories,
+      heightInches: hInches,
+      age,
+      gender: calcGender
     });
   };
 
   const applyCalculatedBudget = () => {
     if (calcResult) {
       setBudget(String(calcResult.targetCalories));
+      saveState({
+        ...appState,
+        userProfile: {
+          ...userProfile,
+          calorieBudget: calcResult.targetCalories,
+          bmr: calcResult.bmr,
+          maintenanceTdee: calcResult.tdee,
+          heightInches: calcResult.heightInches,
+          age: calcResult.age,
+          gender: calcResult.gender
+        }
+      });
       setCalcOpen(false);
     }
   };
@@ -118,6 +193,76 @@ export default function SettingsScreen({ appState, saveState }) {
           <Text style={styles.successText}>✓ Settings saved successfully!</Text>
         </View>
       )}
+
+      {/* Apple Health Integration Card */}
+      <View style={styles.card}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+          <Text style={styles.cardTitle}>Apple Health (HealthKit)</Text>
+          <View
+            style={[
+              styles.badgePill,
+              {
+                backgroundColor: isHealthConnected
+                  ? '#ecfdf5'
+                  : (healthAvailability.supported ? '#eff6ff' : '#fffbeb')
+              }
+            ]}
+          >
+            <Text
+              style={{
+                fontSize: 10,
+                fontWeight: '700',
+                color: isHealthConnected
+                  ? '#059669'
+                  : (healthAvailability.supported ? '#2563eb' : '#b45309')
+              }}
+            >
+              {isHealthConnected
+                ? 'Connected ✓'
+                : (healthAvailability.supported ? 'Ready to Connect' : 'Dev Build Required')}
+            </Text>
+          </View>
+        </View>
+        <Text style={styles.cardDesc}>
+          Sync steps, active calories burned, weigh-ins, hydration, and logged macros with Apple Health.
+        </Text>
+
+        {!healthAvailability.supported && (
+          <Text style={{ fontSize: 11, color: '#b45309', backgroundColor: '#fffbeb', padding: 8, borderRadius: 8, marginTop: 4 }}>
+            {healthAvailability.message}
+          </Text>
+        )}
+
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
+          <Text style={{ fontSize: 12, fontWeight: '600', color: '#475569' }}>
+            Auto-sync logged food, water & weight
+          </Text>
+          <Switch
+            value={isHealthAutoSync}
+            onValueChange={handleToggleHealthAutoSync}
+            trackColor={{ false: '#cbd5e1', true: '#6ee7b7' }}
+            thumbColor={isHealthAutoSync ? '#059669' : '#f8fafc'}
+          />
+        </View>
+
+        <TouchableOpacity
+          style={[styles.btn, { backgroundColor: isHealthConnected ? '#0284c7' : '#0f172a', marginTop: 12 }]}
+          onPress={handleAppleHealthConnectOrSync}
+          disabled={healthBusy}
+        >
+          <Text style={styles.btnText}>
+            {healthBusy
+              ? 'Syncing Apple Health...'
+              : (isHealthConnected ? 'Sync Apple Health Now' : 'Connect Apple Health')}
+          </Text>
+        </TouchableOpacity>
+
+        {!!healthStatusMsg && (
+          <Text style={{ fontSize: 11, color: isHealthConnected ? '#059669' : '#b45309', marginTop: 8, fontWeight: '600' }}>
+            {healthStatusMsg}
+          </Text>
+        )}
+      </View>
 
       {/* Free USDA FoodData Central Card */}
       <View style={styles.card}>

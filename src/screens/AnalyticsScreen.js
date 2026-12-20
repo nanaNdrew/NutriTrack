@@ -1,11 +1,99 @@
-import React from 'react';
-import { StyleSheet, Text, View, ScrollView } from 'react-native';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { StyleSheet, Text, View, ScrollView, TouchableOpacity, Modal, SafeAreaView, ActivityIndicator, TextInput } from 'react-native';
+import { connectAppleHealth, syncFromAppleHealth, mergeAppleHealthData } from '../services/appleHealth';
+import { computeBiologicalAge } from '../services/bioAge';
+import { computeDeficitAnalysis } from '../services/deficitAnalysis';
+import { fetchAICoachReply } from '../services/aiCoach';
 
-export default function AnalyticsScreen({ appState }) {
+const STEP_GOAL_PRESETS = [8000, 10000, 12000];
+const DEFICIT_WINDOWS = [7, 14, 30];
+
+function getWeekdayShort(dateStr) {
+  if (!dateStr) return '';
+  const d = new Date(`${dateStr}T12:00:00`);
+  return d.toLocaleDateString('en-US', { weekday: 'short' }).slice(0, 2);
+}
+
+function buildFallbackWeek(todayStr, todaySteps) {
+  const anchor = new Date(`${todayStr}T12:00:00`);
+  const list = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(anchor);
+    d.setDate(d.getDate() - i);
+    const key = d.toISOString().split('T')[0];
+    list.push({ date: key, steps: i === 0 ? todaySteps : 0 });
+  }
+  return list;
+}
+
+export default function AnalyticsScreen({ appState, saveState }) {
   const todayStr = new Date().toISOString().split('T')[0];
   const today = appState?.days?.[todayStr] || appState?.days?.['today'] || { meals: {}, exercises: [] };
   const userProfile = appState?.userProfile || {};
 
+  const isHealthConnected = Boolean(userProfile.appleHealth?.connected);
+  const [syncingSteps, setSyncingSteps] = useState(false);
+  const [selectedStepDate, setSelectedStepDate] = useState(todayStr);
+  const [stepNotice, setStepNotice] = useState('');
+  const [bioModalOpen, setBioModalOpen] = useState(false);
+  const [aiBioPlan, setAiBioPlan] = useState('');
+  const [loadingBioAi, setLoadingBioAi] = useState(false);
+  const [deficitWindow, setDeficitWindow] = useState(7);
+  const [selectedDeficitDate, setSelectedDeficitDate] = useState(todayStr);
+  const [deficitModalOpen, setDeficitModalOpen] = useState(false);
+  const [tdeeInput, setTdeeInput] = useState(userProfile.maintenanceTdee ? String(userProfile.maintenanceTdee) : '');
+  const [aiDeficitPlan, setAiDeficitPlan] = useState('');
+  const [loadingDeficitAi, setLoadingDeficitAi] = useState(false);
+  const latestStateRef = useRef(appState);
+  latestStateRef.current = appState;
+
+  useEffect(() => {
+    if (!isHealthConnected || !saveState) return undefined;
+    let active = true;
+    syncFromAppleHealth(todayStr).then((healthData) => {
+      if (active && healthData) {
+        saveState(mergeAppleHealthData(latestStateRef.current, todayStr, healthData));
+      }
+    });
+    return () => { active = false; };
+  }, [isHealthConnected, todayStr]);
+
+  const handleSyncSteps = async () => {
+    if (syncingSteps || !saveState) return;
+    setSyncingSteps(true);
+    setStepNotice('');
+    try {
+      if (!isHealthConnected) {
+        const auth = await connectAppleHealth();
+        if (!auth.connected) {
+          setStepNotice(auth.error || 'Apple Health requires an iOS Development Build.');
+          return;
+        }
+      }
+      const healthData = await syncFromAppleHealth(todayStr);
+      if (healthData) {
+        saveState(mergeAppleHealthData(appState, todayStr, healthData));
+        setStepNotice(`Synced ${(healthData.steps || 0).toLocaleString()} steps today`);
+      } else {
+        setStepNotice('Apple Health is unavailable on this device.');
+      }
+    } finally {
+      setSyncingSteps(false);
+    }
+  };
+
+  const handleSetStepGoal = (goal) => {
+    if (!saveState) return;
+    saveState({
+      ...appState,
+      userProfile: {
+        ...userProfile,
+        stepGoal: goal
+      }
+    });
+  };
+
+  // Nutrition totals
   let totalCalories = 0;
   let totalCarbs = 0;
   let totalProtein = 0;
@@ -27,12 +115,9 @@ export default function AnalyticsScreen({ appState }) {
   const calorieBudget = userProfile.calorieBudget || 2000;
   const fiberTarget = userProfile.fiberTarget || 28;
   const sodiumLimit = userProfile.sodiumLimit || 2300;
-
-  // Recommended protein target based on weight or ratio (default ~1g per lb of target weight or 30% of calories)
   const proteinTargetGrams = Math.round((calorieBudget * ((userProfile.macroRatios?.protein || 30) / 100)) / 4);
 
   // Dynamic Diet Score Calculation (0-100)
-  // 1. Calorie adherence (35 pts max)
   const calRatio = totalCalories > 0 ? totalCalories / calorieBudget : 0;
   let calorieScore = 0;
   if (calRatio >= 0.85 && calRatio <= 1.05) calorieScore = 35;
@@ -40,15 +125,12 @@ export default function AnalyticsScreen({ appState }) {
   else if (calRatio > 0.5) calorieScore = 20;
   else calorieScore = 10;
 
-  // 2. Protein adequacy (25 pts max)
   const proteinRatio = proteinTargetGrams > 0 ? Math.min(1, totalProtein / proteinTargetGrams) : 0;
   const proteinScore = Math.round(proteinRatio * 25);
 
-  // 3. Fiber compliance (20 pts max)
   const fiberRatio = Math.min(1, totalFiber / fiberTarget);
   const fiberScore = Math.round(fiberRatio * 20);
 
-  // 4. Sodium moderation (20 pts max)
   let sodiumScore = 20;
   if (totalSodium > sodiumLimit * 1.3) sodiumScore = 5;
   else if (totalSodium > sodiumLimit) sodiumScore = 12;
@@ -69,8 +151,389 @@ export default function AnalyticsScreen({ appState }) {
   const sodiumPct = Math.min(100, Math.round((totalSodium / sodiumLimit) * 100));
   const proteinPct = Math.min(100, Math.round((totalProtein / proteinTargetGrams) * 100));
 
+  // Steps Analytics Calculations
+  const healthToday = today.appleHealth || {};
+  const todaySteps = healthToday.steps || 0;
+  const stepGoal = userProfile.stepGoal || 10000;
+  const stepsPct = Math.min(100, Math.round((todaySteps / stepGoal) * 100));
+
+  const weeklySteps = useMemo(() => {
+    const stored = userProfile.appleHealth?.weeklySteps;
+    if (Array.isArray(stored) && stored.length > 0) {
+      return stored.map(entry => (entry.date === todayStr && todaySteps > entry.steps ? { ...entry, steps: todaySteps } : entry));
+    }
+    return buildFallbackWeek(todayStr, todaySteps);
+  }, [userProfile.appleHealth?.weeklySteps, todayStr, todaySteps]);
+
+  const { weekTotal, weekAvg, bestDaySteps, goalsHit, chartMaxSteps } = useMemo(() => {
+    const counts = weeklySteps.map(d => d.steps || 0);
+    const total = counts.reduce((s, n) => s + n, 0);
+    const avg = weeklySteps.length > 0 ? Math.round(total / weeklySteps.length) : 0;
+    const best = counts.length > 0 ? Math.max(...counts) : 0;
+    const hit = counts.filter(n => n >= stepGoal).length;
+    return {
+      weekTotal: total,
+      weekAvg: avg,
+      bestDaySteps: best,
+      goalsHit: hit,
+      chartMaxSteps: Math.max(stepGoal, best, 1000)
+    };
+  }, [weeklySteps, stepGoal]);
+
+  const selectedDayObj = weeklySteps.find(d => d.date === selectedStepDate) || weeklySteps[weeklySteps.length - 1];
+  const goalLineBottomPct = Math.min(92, Math.max(12, Math.round((stepGoal / chartMaxSteps) * 100)));
+
+  // Biological Age calculation
+  const bodyMetrics = userProfile.appleHealth?.bodyMetrics || {};
+  const currentWeight = Number(userProfile.weight || 174.5);
+  const effectiveBmi = bodyMetrics.bmi || (
+    bodyMetrics.heightInches
+      ? Math.round(((currentWeight / (bodyMetrics.heightInches * bodyMetrics.heightInches)) * 703) * 10) / 10
+      : null
+  );
+
+  const bioAgeResult = useMemo(() => computeBiologicalAge({
+    chronologicalAge: userProfile.age || 28,
+    stepsAvg: weekAvg,
+    todaySteps,
+    activeCalories: healthToday.activeCalories || 0,
+    bmi: effectiveBmi,
+    bodyFatPct: bodyMetrics.bodyFatPct || null,
+    restingHr: bodyMetrics.restingHr || null,
+    hrvMs: bodyMetrics.hrvMs || null,
+    vo2Max: bodyMetrics.vo2Max || null,
+    dietScore: totalScore,
+    waterMl: today.water || 0,
+    waterTarget: userProfile.waterTarget || 2500,
+    hasHealthConnected: isHealthConnected
+  }), [
+    userProfile.age,
+    weekAvg,
+    todaySteps,
+    healthToday.activeCalories,
+    effectiveBmi,
+    bodyMetrics.bodyFatPct,
+    bodyMetrics.restingHr,
+    bodyMetrics.hrvMs,
+    bodyMetrics.vo2Max,
+    totalScore,
+    today.water,
+    userProfile.waterTarget,
+    isHealthConnected
+  ]);
+
+  const handleAdjustAge = (delta) => {
+    if (!saveState) return;
+    const nextAge = Math.min(110, Math.max(13, (Number(userProfile.age) || 28) + delta));
+    saveState({
+      ...appState,
+      userProfile: {
+        ...userProfile,
+        age: nextAge
+      }
+    });
+  };
+
+  // Calorie Deficit Analysis
+  const deficitAnalysis = useMemo(() => computeDeficitAnalysis({
+    appState,
+    todayStr,
+    windowDays: deficitWindow
+  }), [appState, todayStr, deficitWindow]);
+
+  const selectedDeficitDay = useMemo(() => {
+    const found = deficitAnalysis.dailySeries.find(d => d.date === selectedDeficitDate);
+    if (found) return found;
+    const lastLogged = [...deficitAnalysis.dailySeries].reverse().find(d => d.hasFoodLog);
+    return lastLogged || deficitAnalysis.today;
+  }, [deficitAnalysis, selectedDeficitDate]);
+
+  useEffect(() => {
+    setTdeeInput(userProfile.maintenanceTdee ? String(userProfile.maintenanceTdee) : '');
+  }, [userProfile.maintenanceTdee]);
+
+  const handleSaveMaintenanceTdee = (val) => {
+    if (!saveState) return;
+    const parsed = parseInt(String(val || '').trim(), 10);
+    const nextTdee = parsed >= 1000 && parsed <= 8000 ? parsed : 0;
+    saveState({
+      ...appState,
+      userProfile: {
+        ...userProfile,
+        maintenanceTdee: nextTdee
+      }
+    });
+  };
+
+  const handleGenerateDeficitAiPlan = async () => {
+    if (loadingDeficitAi) return;
+    setLoadingDeficitAi(true);
+    try {
+      const context = `You are Dr. Nutri, a clinical weight-loss & energy-balance specialist.
+Calorie Deficit Analysis (${deficitWindow}-Day Window):
+- Today: Intake ${deficitAnalysis.today.intake} kcal | Burn ${deficitAnalysis.today.burn} kcal (${deficitAnalysis.today.burnSource}) | Net ${deficitAnalysis.today.deficit ?? 'N/A'} kcal
+- ${deficitWindow}D Logged Days: ${deficitAnalysis.loggedDaysCount}/${deficitWindow}
+- Avg Intake: ${deficitAnalysis.avgIntake} kcal/day | Avg Burn: ${deficitAnalysis.avgBurn} kcal/day
+- Avg Daily Deficit: ${deficitAnalysis.avgDailyDeficit} kcal/day | Cumulative: ${deficitAnalysis.cumulativeDeficit} kcal (~${deficitAnalysis.projectedFatLossLbs} lbs)
+- Consistency: ${deficitAnalysis.deficitConsistencyPct}% deficit days | Budget adherence: ${deficitAnalysis.budgetAdherencePct}%
+- Weekday Avg Deficit: ${deficitAnalysis.weekdayAvgDeficit ?? 'N/A'} kcal vs Weekend Avg Deficit: ${deficitAnalysis.weekendAvgDeficit ?? 'N/A'} kcal
+- Avg Protein: ${deficitAnalysis.avgProtein}g/day (${deficitAnalysis.proteinPerLb} g/lb; target min ${deficitAnalysis.proteinTargetMin}g)
+- Scale Trend: ${deficitAnalysis.scaleWeeklyPace ?? 'N/A'} lb/wk | Adaptive TDEE: ${deficitAnalysis.adaptiveTdee ?? 'N/A'} kcal
+- Weight Goal: ${currentWeight} lbs -> ${userProfile.goalWeight || 165} lbs (ETA: ${deficitAnalysis.etaLabel})`;
+      const reply = await fetchAICoachReply({
+        aiConfig: userProfile.aiConfig,
+        systemContext: context,
+        messages: [],
+        query: 'Give me 3 concise clinical bullets: assess whether my current deficit rate is sustainable, flag any weekend/protein gap, and give one concrete calorie/activity tweak for this week.'
+      });
+      setAiDeficitPlan(reply || 'Aim for a steady 350–600 kcal/day deficit with consistent weekend intake and 0.8g protein per lb of goal weight.');
+    } catch (err) {
+      setAiDeficitPlan(`Maintain a consistent 400–600 kcal daily deficit while keeping protein above ${deficitAnalysis.proteinTargetMin}g/day. (${err.message})`);
+    } finally {
+      setLoadingDeficitAi(false);
+    }
+  };
+
+  const handleGenerateBioAiPlan = async () => {
+    if (loadingBioAi) return;
+    setLoadingBioAi(true);
+    try {
+      const factorLines = bioAgeResult.factors.map(f => `- ${f.label}: ${f.delta > 0 ? `+${f.delta}` : f.delta} yrs (${f.detail})`).join('\n');
+      const context = `You are Dr. Nutri, a longevity & preventive clinical nutritionist.
+User Biological Age Summary:
+- Chronological Age: ${bioAgeResult.chronologicalAge} yrs
+- Estimated Biological Age: ${bioAgeResult.bioAge} yrs (${bioAgeResult.ageDiff > 0 ? `+${bioAgeResult.ageDiff}` : bioAgeResult.ageDiff} yrs)
+- Diet Quality Score: ${totalScore}/100
+Factor Breakdown:
+${factorLines}`;
+      const reply = await fetchAICoachReply({
+        aiConfig: userProfile.aiConfig,
+        systemContext: context,
+        messages: [],
+        query: 'Give me 3 concise, high-impact longevity actions based on my weakest bio age factors.'
+      });
+      setAiBioPlan(reply || 'Prioritize hitting 8,000+ daily steps, 30g+ fiber, and 85%+ hydration consistency.');
+    } catch (err) {
+      setAiBioPlan(`Prioritize daily step volume, strength training, and hitting protein/fiber targets. (${err.message})`);
+    } finally {
+      setLoadingBioAi(false);
+    }
+  };
+
   return (
-    <ScrollView style={styles.container}>
+    <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
+      {/* Biological Age Card */}
+      <View style={styles.bioCard}>
+        <View style={styles.bioTopRow}>
+          <View>
+            <Text style={styles.bioEyebrow}>BIOLOGICAL AGE</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6, marginTop: 2 }}>
+              <Text style={styles.bioBigAge}>{bioAgeResult.bioAge}</Text>
+              <Text style={styles.bioAgeUnit}>yrs</Text>
+            </View>
+            <View style={[styles.bioGapBadge, { backgroundColor: bioAgeResult.ageDiff <= 0 ? '#ecfdf5' : '#fef3c7' }]}>
+              <Text style={[styles.bioGapText, { color: bioAgeResult.ageDiff <= 0 ? '#059669' : '#b45309' }]}>
+                {bioAgeResult.ageDiff < 0
+                  ? `${Math.abs(bioAgeResult.ageDiff)} yrs younger`
+                  : (bioAgeResult.ageDiff > 0 ? `+${bioAgeResult.ageDiff} yrs older` : 'Matches age')}{' '}
+                • {bioAgeResult.statusLabel}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.chronoBox}>
+            <Text style={styles.chronoLabel}>ACTUAL AGE</Text>
+            <Text style={styles.chronoVal}>{bioAgeResult.chronologicalAge}</Text>
+            <View style={styles.ageStepRow}>
+              <TouchableOpacity style={styles.ageStepBtn} onPress={() => handleAdjustAge(-1)}>
+                <Text style={styles.ageStepBtnText}>−</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.ageStepBtn} onPress={() => handleAdjustAge(1)}>
+                <Text style={styles.ageStepBtnText}>+</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+
+        <View style={styles.bioMiniChips}>
+          {bioAgeResult.factors.slice(0, 3).map(f => (
+            <View key={f.key} style={styles.bioMiniChip}>
+              <Text style={styles.bioMiniLabel}>{f.label}</Text>
+              <Text style={[styles.bioMiniDelta, { color: f.delta <= 0 ? '#059669' : '#dc2626' }]}>
+                {f.delta > 0 ? `+${f.delta}` : f.delta}y
+              </Text>
+            </View>
+          ))}
+        </View>
+
+        <TouchableOpacity style={styles.bioBtn} onPress={() => setBioModalOpen(true)}>
+          <Text style={styles.bioBtnText}>🧬 View Bio Age Breakdown & Action Plan →</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Calorie Deficit Analysis Card */}
+      <View style={styles.deficitHeroCard}>
+        <View style={styles.cardHeaderRow}>
+          <View>
+            <Text style={styles.deficitEyebrow}>CALORIE DEFICIT ANALYSIS</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6, marginTop: 2 }}>
+              <Text
+                style={[
+                  styles.deficitBigVal,
+                  deficitAnalysis.avgDailyDeficit < 0 && { color: '#fca5a5' }
+                ]}
+              >
+                {deficitAnalysis.loggedDaysCount > 0
+                  ? `${deficitAnalysis.avgDailyDeficit >= 0 ? '' : '+'}${Math.abs(deficitAnalysis.avgDailyDeficit).toLocaleString()}`
+                  : '--'}
+              </Text>
+              <Text style={styles.deficitUnit}>
+                {deficitAnalysis.avgDailyDeficit >= 0 ? 'kcal/day deficit' : 'kcal/day surplus'}
+              </Text>
+            </View>
+          </View>
+          <View style={styles.windowSwitchRow}>
+            {DEFICIT_WINDOWS.map(w => (
+              <TouchableOpacity
+                key={w}
+                style={[styles.windowChip, deficitWindow === w && styles.windowChipActive]}
+                onPress={() => setDeficitWindow(w)}
+              >
+                <Text style={[styles.windowChipText, deficitWindow === w && styles.windowChipTextActive]}>
+                  {w}D
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+
+        <View style={styles.deficitKpiRow}>
+          <View style={styles.deficitKpiCell}>
+            <Text style={styles.deficitKpiLabel}>TODAY NET</Text>
+            <Text
+              style={[
+                styles.deficitKpiVal,
+                deficitAnalysis.today.deficit !== null && deficitAnalysis.today.deficit < 0 && { color: '#fca5a5' }
+              ]}
+            >
+              {deficitAnalysis.today.deficit === null
+                ? 'No logs'
+                : (deficitAnalysis.today.deficit >= 0
+                  ? `-${deficitAnalysis.today.deficit} kcal`
+                  : `+${Math.abs(deficitAnalysis.today.deficit)} kcal`)}
+            </Text>
+          </View>
+          <View style={styles.activityDivider} />
+          <View style={styles.deficitKpiCell}>
+            <Text style={styles.deficitKpiLabel}>{deficitWindow}D EST. FAT LOSS</Text>
+            <Text style={[styles.deficitKpiVal, { color: '#6ee7b7' }]}>
+              {deficitAnalysis.projectedFatLossLbs >= 0
+                ? `${deficitAnalysis.projectedFatLossLbs} lbs`
+                : `+${Math.abs(deficitAnalysis.projectedFatLossLbs)} lbs`}
+            </Text>
+          </View>
+          <View style={styles.activityDivider} />
+          <View style={styles.deficitKpiCell}>
+            <Text style={styles.deficitKpiLabel}>CONSISTENCY</Text>
+            <Text style={styles.deficitKpiVal}>
+              {deficitAnalysis.deficitConsistencyPct}% ({deficitAnalysis.deficitDaysCount}/{deficitAnalysis.loggedDaysCount})
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.deficitSubBanner}>
+          <Text style={styles.deficitSubText}>
+            Avg In <Text style={{ color: '#fff', fontWeight: '800' }}>{deficitAnalysis.avgIntake}</Text> • Avg Burn{' '}
+            <Text style={{ color: '#fff', fontWeight: '800' }}>{deficitAnalysis.avgBurn}</Text> kcal • Pace{' '}
+            <Text style={{ color: '#38bdf8', fontWeight: '800' }}>
+              {deficitAnalysis.projectedWeeklyLossLbs >= 0 ? '-' : '+'}{Math.abs(deficitAnalysis.projectedWeeklyLossLbs)} lb/wk
+            </Text>
+          </Text>
+        </View>
+
+        <TouchableOpacity style={styles.deficitCtaBtn} onPress={() => setDeficitModalOpen(true)}>
+          <Text style={styles.deficitCtaText}>🔥 View Deficit Chart, Scale Reality Check & AI Audit →</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Daily Deficit vs Surplus Chart Card */}
+      <View style={styles.card}>
+        <View style={styles.cardHeaderRow}>
+          <View>
+            <Text style={styles.kpiTitle}>{deficitWindow}-Day Daily Energy Balance</Text>
+            {selectedDeficitDay && (
+              <Text style={styles.selectedStepSub}>
+                {selectedDeficitDay.date === todayStr ? 'Today' : selectedDeficitDay.label}:{' '}
+                {selectedDeficitDay.hasFoodLog ? (
+                  <Text style={{ fontWeight: '800', color: selectedDeficitDay.deficit >= 0 ? '#059669' : '#dc2626' }}>
+                    {selectedDeficitDay.intake} in / {selectedDeficitDay.burn} burn ({selectedDeficitDay.deficit >= 0 ? `${selectedDeficitDay.deficit} deficit` : `${Math.abs(selectedDeficitDay.deficit)} surplus`})
+                  </Text>
+                ) : (
+                  <Text style={{ color: '#94a3b8', fontWeight: '700' }}>No food logged</Text>
+                )}
+              </Text>
+            )}
+          </View>
+          <Text style={styles.goalsHitBadge}>{deficitAnalysis.etaLabel}</Text>
+        </View>
+
+        <View style={styles.deficitChartBox}>
+          <View style={styles.deficitZeroLine} />
+          <View style={styles.deficitBarsRow}>
+            {deficitAnalysis.dailySeries.map((d) => {
+              const isSelected = selectedDeficitDay?.date === d.date;
+              const isPos = (d.deficit || 0) >= 0;
+              const barPct = d.hasFoodLog
+                ? Math.min(48, Math.max(6, Math.round((Math.abs(d.deficit) / deficitAnalysis.chartMaxAbs) * 48)))
+                : 0;
+              return (
+                <TouchableOpacity
+                  key={d.date}
+                  style={styles.deficitBarCol}
+                  onPress={() => setSelectedDeficitDate(d.date)}
+                  activeOpacity={0.75}
+                >
+                  <View style={styles.deficitBarArea}>
+                    {d.hasFoodLog ? (
+                      <View
+                        style={[
+                          styles.deficitBar,
+                          isPos ? styles.deficitBarPos : styles.deficitBarNeg,
+                          isSelected && { opacity: 1, borderWidth: 1.5, borderColor: '#0f172a' },
+                          {
+                            height: `${barPct}%`,
+                            bottom: isPos ? '50%' : undefined,
+                            top: !isPos ? '50%' : undefined
+                          }
+                        ]}
+                      />
+                    ) : (
+                      <View style={styles.deficitEmptyDot} />
+                    )}
+                  </View>
+                  {deficitWindow <= 14 && (
+                    <Text style={[styles.stepBarDay, isSelected && { color: '#0f172a', fontWeight: '800' }]}>
+                      {d.date === todayStr ? 'Tod' : d.short2}
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+
+        <View style={styles.deficitLegendRow}>
+          <View style={styles.legendItem}>
+            <View style={[styles.legendDot, { backgroundColor: '#10b981' }]} />
+            <Text style={styles.legendText}>Above center = Deficit (fat loss)</Text>
+          </View>
+          <View style={styles.legendItem}>
+            <View style={[styles.legendDot, { backgroundColor: '#ef4444' }]} />
+            <Text style={styles.legendText}>Below = Surplus</Text>
+          </View>
+        </View>
+      </View>
+
       {/* Diet Score Card */}
       <View style={styles.scoreCard}>
         <View style={[styles.badge, { backgroundColor: badgeColor }]}>
@@ -81,6 +544,139 @@ export default function AnalyticsScreen({ appState }) {
         <Text style={styles.sub}>
           Evaluated dynamically from logged food: fiber density, sodium limits, and protein adequacy.
         </Text>
+      </View>
+
+      {/* Steps Analytics Card */}
+      <View style={styles.stepsHeroCard}>
+        <View style={styles.cardHeaderRow}>
+          <View>
+            <Text style={styles.stepsEyebrow}>APPLE HEALTH STEPS</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6, marginTop: 2 }}>
+              <Text style={styles.stepsBigVal}>{todaySteps.toLocaleString()}</Text>
+              <Text style={styles.stepsGoalUnit}>/ {stepGoal.toLocaleString()}</Text>
+            </View>
+          </View>
+          <TouchableOpacity style={styles.syncPill} onPress={handleSyncSteps} disabled={syncingSteps}>
+            <Text style={styles.syncPillText}>
+              {syncingSteps ? 'Syncing...' : (isHealthConnected ? '🍎 Sync' : '🍎 Connect')}
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.darkTrackBg}>
+          <View style={[styles.darkTrackFill, { width: `${stepsPct}%` }]} />
+        </View>
+
+        <View style={styles.stepsMetaRow}>
+          <Text style={styles.stepsMetaText}>
+            {stepsPct}% of daily goal • {Math.max(0, stepGoal - todaySteps).toLocaleString()} left
+          </Text>
+          <View style={styles.goalPresetRow}>
+            {STEP_GOAL_PRESETS.map(g => (
+              <TouchableOpacity
+                key={g}
+                style={[styles.goalChip, stepGoal === g && styles.goalChipActive]}
+                onPress={() => handleSetStepGoal(g)}
+              >
+                <Text style={[styles.goalChipText, stepGoal === g && styles.goalChipTextActive]}>
+                  {g / 1000}k
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+
+        <View style={styles.activityPillStrip}>
+          <View style={styles.activityCell}>
+            <Text style={styles.activityLabel}>DISTANCE</Text>
+            <Text style={styles.activityVal}>{healthToday.distanceMiles || 0} mi</Text>
+          </View>
+          <View style={styles.activityDivider} />
+          <View style={styles.activityCell}>
+            <Text style={styles.activityLabel}>ACTIVE BURN</Text>
+            <Text style={styles.activityVal}>{healthToday.activeCalories || 0} kcal</Text>
+          </View>
+          <View style={styles.activityDivider} />
+          <View style={styles.activityCell}>
+            <Text style={styles.activityLabel}>EXERCISE</Text>
+            <Text style={styles.activityVal}>{healthToday.exerciseMinutes || 0} min</Text>
+          </View>
+        </View>
+
+        {!!stepNotice && <Text style={styles.stepNoticeText}>{stepNotice}</Text>}
+      </View>
+
+      {/* 7-Day Steps Trend & Stats */}
+      <View style={styles.card}>
+        <View style={styles.cardHeaderRow}>
+          <View>
+            <Text style={styles.kpiTitle}>7-Day Steps Trend</Text>
+            {selectedDayObj && (
+              <Text style={styles.selectedStepSub}>
+                {selectedDayObj.date === todayStr ? 'Today' : selectedDayObj.date}:{' '}
+                <Text style={{ fontWeight: '800', color: '#0f172a' }}>
+                  {(selectedDayObj.steps || 0).toLocaleString()} steps
+                </Text>
+              </Text>
+            )}
+          </View>
+          <Text style={styles.goalsHitBadge}>{goalsHit}/7 goals</Text>
+        </View>
+
+        <View style={styles.stepChartArea}>
+          <View style={[styles.stepGoalLine, { bottom: `${goalLineBottomPct}%` }]}>
+            <Text style={styles.stepGoalTag}>{(stepGoal / 1000).toFixed(0)}k goal</Text>
+          </View>
+
+          <View style={styles.stepBarsRow}>
+            {weeklySteps.map((d) => {
+              const s = d.steps || 0;
+              const hPct = Math.min(96, Math.max(6, Math.round((s / chartMaxSteps) * 100)));
+              const isSelected = selectedDayObj?.date === d.date;
+              const hitGoal = s >= stepGoal;
+              return (
+                <TouchableOpacity
+                  key={d.date}
+                  style={styles.stepBarCol}
+                  onPress={() => setSelectedStepDate(d.date)}
+                  activeOpacity={0.75}
+                >
+                  <Text style={[styles.stepBarTopVal, isSelected && { color: '#0f172a', fontWeight: '800' }]}>
+                    {s >= 1000 ? `${(s / 1000).toFixed(1)}k` : s}
+                  </Text>
+                  <View style={styles.stepBarTrack}>
+                    <View
+                      style={[
+                        styles.stepBarFill,
+                        { height: `${hPct}%` },
+                        hitGoal && { backgroundColor: '#10b981' },
+                        isSelected && { backgroundColor: hitGoal ? '#059669' : '#0284c7' }
+                      ]}
+                    />
+                  </View>
+                  <Text style={[styles.stepBarDay, isSelected && { color: '#0f172a', fontWeight: '800' }]}>
+                    {d.date === todayStr ? 'Tod' : getWeekdayShort(d.date)}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+
+        <View style={styles.macroSplitRow}>
+          <View style={styles.macroCol}>
+            <Text style={styles.macroColVal}>{weekTotal.toLocaleString()}</Text>
+            <Text style={styles.macroColLabel}>7-Day Total</Text>
+          </View>
+          <View style={styles.macroCol}>
+            <Text style={[styles.macroColVal, { color: '#0284c7' }]}>{weekAvg.toLocaleString()}</Text>
+            <Text style={styles.macroColLabel}>Daily Avg</Text>
+          </View>
+          <View style={styles.macroCol}>
+            <Text style={[styles.macroColVal, { color: '#059669' }]}>{bestDaySteps.toLocaleString()}</Text>
+            <Text style={styles.macroColLabel}>Best Day</Text>
+          </View>
+        </View>
       </View>
 
       {/* Protein Adequacy */}
@@ -142,6 +738,245 @@ export default function AnalyticsScreen({ appState }) {
         </View>
       </View>
 
+      {/* Biological Age Breakdown Modal */}
+      <Modal visible={bioModalOpen} animationType="slide" onRequestClose={() => setBioModalOpen(false)}>
+        <SafeAreaView style={styles.bioModalSafe}>
+          <ScrollView style={{ flex: 1, padding: 16 }}>
+            <View style={styles.bioModalHeader}>
+              <View>
+                <Text style={styles.bioModalTitle}>Biological Age Breakdown</Text>
+                <Text style={styles.bioModalSub}>
+                  Estimated {bioAgeResult.bioAge} yrs vs {bioAgeResult.chronologicalAge} yrs actual
+                </Text>
+              </View>
+              <TouchableOpacity style={styles.bioModalClose} onPress={() => setBioModalOpen(false)}>
+                <Text style={styles.bioModalCloseText}>✕ Close</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.kpiTitle}>5 Longevity Pillars</Text>
+              {bioAgeResult.factors.map((f, idx) => (
+                <View key={f.key} style={[styles.bioFactorRow, idx === bioAgeResult.factors.length - 1 && { borderBottomWidth: 0 }]}>
+                  <View style={{ flex: 1, paddingRight: 8 }}>
+                    <Text style={styles.bioFactorName}>{f.label}</Text>
+                    <Text style={styles.bioFactorDetail}>{f.detail}</Text>
+                  </View>
+                  <View style={[styles.bioFactorBadge, { backgroundColor: f.delta <= 0 ? '#ecfdf5' : '#fef2f2' }]}>
+                    <Text style={[styles.bioFactorDelta, { color: f.delta <= 0 ? '#059669' : '#dc2626' }]}>
+                      {f.delta > 0 ? `+${f.delta}` : f.delta} yrs
+                    </Text>
+                  </View>
+                </View>
+              ))}
+            </View>
+
+            <View style={styles.card}>
+              <View style={styles.cardHeaderRow}>
+                <Text style={styles.kpiTitle}>Dr. Nutri Bio-Age Action Plan</Text>
+                <TouchableOpacity style={styles.bioAiBtn} onPress={handleGenerateBioAiPlan} disabled={loadingBioAi}>
+                  <Text style={styles.bioAiBtnText}>{loadingBioAi ? 'Analyzing...' : (aiBioPlan ? '↻ Refresh' : '✨ Analyze')}</Text>
+                </TouchableOpacity>
+              </View>
+              {loadingBioAi ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10 }}>
+                  <ActivityIndicator size="small" color="#059669" />
+                  <Text style={{ fontSize: 12, color: '#64748b' }}>Evaluating your biomarkers...</Text>
+                </View>
+              ) : aiBioPlan ? (
+                <Text style={{ fontSize: 13, color: '#334155', lineHeight: 20, marginTop: 8 }}>{aiBioPlan}</Text>
+              ) : (
+                <Text style={{ fontSize: 12, color: '#94a3b8', marginTop: 6, fontStyle: 'italic' }}>
+                  Tap "✨ Analyze" for personalized guidance based on your steps, heart metrics, BMI, and nutrition score.
+                </Text>
+              )}
+            </View>
+
+            <Text style={styles.bioDisclaimer}>
+              Note: Biological Age is a wellness estimate combining Apple Health biomarkers and nutrition logs — not a medical diagnosis.
+            </Text>
+            <View style={{ height: 30 }} />
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
+
+      {/* Calorie Deficit Deep-Dive Modal */}
+      <Modal visible={deficitModalOpen} animationType="slide" onRequestClose={() => setDeficitModalOpen(false)}>
+        <SafeAreaView style={styles.bioModalSafe}>
+          <ScrollView style={{ flex: 1, padding: 16 }}>
+            <View style={styles.bioModalHeader}>
+              <View>
+                <Text style={styles.bioModalTitle}>Calorie Deficit Breakdown</Text>
+                <Text style={styles.bioModalSub}>
+                  {deficitWindow}-Day Energy Balance • {deficitAnalysis.loggedDaysCount} logged days
+                </Text>
+              </View>
+              <TouchableOpacity style={styles.bioModalClose} onPress={() => setDeficitModalOpen(false)}>
+                <Text style={styles.bioModalCloseText}>✕ Close</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.kpiTitle}>Energy Balance Summary</Text>
+              <View style={styles.bioFactorRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.bioFactorName}>Average Daily Intake</Text>
+                  <Text style={styles.bioFactorDetail}>Across days with logged meals ({deficitAnalysis.budgetAdherencePct}% on budget)</Text>
+                </View>
+                <Text style={styles.deficitStatRight}>{deficitAnalysis.avgIntake.toLocaleString()} kcal</Text>
+              </View>
+              <View style={styles.bioFactorRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.bioFactorName}>Average Daily Burn (TDEE)</Text>
+                  <Text style={styles.bioFactorDetail}>
+                    {deficitAnalysis.today.burnSource === 'apple_health'
+                      ? 'Using Apple Health Basal + Active Energy'
+                      : (userProfile.maintenanceTdee
+                        ? 'Using your custom Maintenance TDEE + Workouts'
+                        : `Estimated from BMR (${deficitAnalysis.bmr} kcal) × 1.35 + Workouts`)}
+                  </Text>
+                </View>
+                <Text style={styles.deficitStatRight}>{deficitAnalysis.avgBurn.toLocaleString()} kcal</Text>
+              </View>
+              <View style={[styles.bioFactorRow, { borderBottomWidth: 0 }]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.bioFactorName}>Cumulative Net Deficit</Text>
+                  <Text style={styles.bioFactorDetail}>3,500 kcal ≈ 1 lb of body tissue</Text>
+                </View>
+                <Text style={[styles.deficitStatRight, { color: deficitAnalysis.cumulativeDeficit >= 0 ? '#059669' : '#dc2626' }]}>
+                  {deficitAnalysis.cumulativeDeficit >= 0 ? '' : '+'}{Math.abs(deficitAnalysis.cumulativeDeficit).toLocaleString()} kcal ({deficitAnalysis.projectedFatLossLbs} lbs)
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.kpiTitle}>Scale Reality Check & Goal Projection</Text>
+              <View style={styles.macroSplitRow}>
+                <View style={styles.macroCol}>
+                  <Text style={styles.macroColVal}>
+                    {deficitAnalysis.scaleWeeklyPace === null
+                      ? '--'
+                      : `${deficitAnalysis.scaleWeeklyPace > 0 ? '+' : ''}${deficitAnalysis.scaleWeeklyPace} lb/wk`}
+                  </Text>
+                  <Text style={styles.macroColLabel}>Actual Scale Pace</Text>
+                </View>
+                <View style={styles.macroCol}>
+                  <Text style={[styles.macroColVal, { color: '#0284c7' }]}>
+                    {deficitAnalysis.adaptiveTdee ? `${deficitAnalysis.adaptiveTdee}` : `${deficitAnalysis.estimatedTdee}`}
+                  </Text>
+                  <Text style={styles.macroColLabel}>
+                    {deficitAnalysis.adaptiveTdee ? 'Adaptive TDEE' : 'Est. TDEE'}
+                  </Text>
+                </View>
+                <View style={styles.macroCol}>
+                  <Text style={[styles.macroColVal, { color: '#059669' }]}>{deficitAnalysis.etaLabel}</Text>
+                  <Text style={styles.macroColLabel}>
+                    {deficitAnalysis.etaWeeks ? `${deficitAnalysis.etaWeeks} wks to ${userProfile.goalWeight || 165}` : 'Goal ETA'}
+                  </Text>
+                </View>
+              </View>
+              {deficitAnalysis.adaptiveTdee && (
+                <TouchableOpacity
+                  style={[styles.bioAiBtn, { alignSelf: 'flex-start', marginTop: 12, backgroundColor: '#0284c7' }]}
+                  onPress={() => {
+                    setTdeeInput(String(deficitAnalysis.adaptiveTdee));
+                    handleSaveMaintenanceTdee(deficitAnalysis.adaptiveTdee);
+                  }}
+                >
+                  <Text style={styles.bioAiBtnText}>Use {deficitAnalysis.adaptiveTdee} kcal as Maintenance TDEE</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.kpiTitle}>Weekday vs. Weekend & Muscle Retention</Text>
+              <View style={styles.bioFactorRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.bioFactorName}>Mon–Fri Avg Deficit</Text>
+                  <Text style={styles.bioFactorDetail}>Weekday consistency</Text>
+                </View>
+                <Text style={[styles.deficitStatRight, { color: (deficitAnalysis.weekdayAvgDeficit || 0) >= 0 ? '#059669' : '#dc2626' }]}>
+                  {deficitAnalysis.weekdayAvgDeficit === null ? '--' : `${deficitAnalysis.weekdayAvgDeficit} kcal`}
+                </Text>
+              </View>
+              <View style={styles.bioFactorRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.bioFactorName}>Sat–Sun Avg Deficit</Text>
+                  <Text style={styles.bioFactorDetail}>Weekend variance check</Text>
+                </View>
+                <Text style={[styles.deficitStatRight, { color: (deficitAnalysis.weekendAvgDeficit || 0) >= 0 ? '#059669' : '#dc2626' }]}>
+                  {deficitAnalysis.weekendAvgDeficit === null ? '--' : `${deficitAnalysis.weekendAvgDeficit} kcal`}
+                </Text>
+              </View>
+              <View style={[styles.bioFactorRow, { borderBottomWidth: 0 }]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.bioFactorName}>Lean Muscle Protection (Protein)</Text>
+                  <Text style={styles.bioFactorDetail}>
+                    Target ≥ {deficitAnalysis.proteinTargetMin}g/day while in a deficit
+                  </Text>
+                </View>
+                <Text style={[styles.deficitStatRight, { color: deficitAnalysis.avgProtein >= deficitAnalysis.proteinTargetMin ? '#059669' : '#d97706' }]}>
+                  {deficitAnalysis.avgProtein}g ({deficitAnalysis.proteinPerLb} g/lb)
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.kpiTitle}>Custom Maintenance TDEE (Optional)</Text>
+              <Text style={[styles.kpiDesc, { marginTop: 2, marginBottom: 8 }]}>
+                Overrides the fallback estimate on days without Apple Health Basal Energy. Leave blank for auto BMR × 1.35.
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                <TextInput
+                  style={styles.tdeeInput}
+                  keyboardType="number-pad"
+                  placeholder={`${deficitAnalysis.estimatedTdee}`}
+                  value={tdeeInput}
+                  onChangeText={setTdeeInput}
+                />
+                <TouchableOpacity style={styles.bioAiBtn} onPress={() => handleSaveMaintenanceTdee(tdeeInput)}>
+                  <Text style={styles.bioAiBtnText}>Save</Text>
+                </TouchableOpacity>
+                {!!userProfile.maintenanceTdee && (
+                  <TouchableOpacity
+                    style={[styles.bioAiBtn, { backgroundColor: '#64748b' }]}
+                    onPress={() => {
+                      setTdeeInput('');
+                      handleSaveMaintenanceTdee('');
+                    }}
+                  >
+                    <Text style={styles.bioAiBtnText}>Auto</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
+
+            <View style={styles.card}>
+              <View style={styles.cardHeaderRow}>
+                <Text style={styles.kpiTitle}>Dr. Nutri Deficit Audit</Text>
+                <TouchableOpacity style={styles.bioAiBtn} onPress={handleGenerateDeficitAiPlan} disabled={loadingDeficitAi}>
+                  <Text style={styles.bioAiBtnText}>{loadingDeficitAi ? 'Auditing...' : (aiDeficitPlan ? '↻ Refresh' : '✨ Audit Deficit')}</Text>
+                </TouchableOpacity>
+              </View>
+              {loadingDeficitAi ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10 }}>
+                  <ActivityIndicator size="small" color="#059669" />
+                  <Text style={{ fontSize: 12, color: '#64748b' }}>Auditing your intake, burn & weight trend...</Text>
+                </View>
+              ) : aiDeficitPlan ? (
+                <Text style={{ fontSize: 13, color: '#334155', lineHeight: 20, marginTop: 8 }}>{aiDeficitPlan}</Text>
+              ) : (
+                <Text style={{ fontSize: 12, color: '#94a3b8', marginTop: 6, fontStyle: 'italic' }}>
+                  Tap "✨ Audit Deficit" for AI guidance on your pace, protein retention, and weekend consistency.
+                </Text>
+              )}
+            </View>
+
+            <View style={{ height: 30 }} />
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
+
       <View style={{ height: 40 }} />
     </ScrollView>
   );
@@ -149,12 +984,82 @@ export default function AnalyticsScreen({ appState }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#f8fafc', padding: 16 },
+
+  bioCard: { backgroundColor: '#ffffff', borderRadius: 18, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: '#cbd5e1' },
+  bioTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  bioEyebrow: { fontSize: 10, fontWeight: '800', color: '#64748b', letterSpacing: 1 },
+  bioBigAge: { fontSize: 34, fontWeight: '800', color: '#0f172a' },
+  bioAgeUnit: { fontSize: 14, fontWeight: '700', color: '#64748b' },
+  bioGapBadge: { alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 16, marginTop: 4 },
+  bioGapText: { fontSize: 11, fontWeight: '800' },
+  chronoBox: { alignItems: 'center', backgroundColor: '#f8fafc', borderRadius: 14, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1, borderColor: '#e2e8f0' },
+  chronoLabel: { fontSize: 9, fontWeight: '800', color: '#64748b' },
+  chronoVal: { fontSize: 20, fontWeight: '800', color: '#0f172a', marginVertical: 2 },
+  ageStepRow: { flexDirection: 'row', gap: 6, marginTop: 2 },
+  ageStepBtn: { backgroundColor: '#e2e8f0', paddingHorizontal: 9, paddingVertical: 2, borderRadius: 6 },
+  ageStepBtnText: { fontSize: 13, fontWeight: '800', color: '#0f172a' },
+  bioMiniChips: { flexDirection: 'row', gap: 8, marginTop: 14 },
+  bioMiniChip: { flex: 1, backgroundColor: '#f8fafc', borderRadius: 10, paddingVertical: 8, paddingHorizontal: 8, alignItems: 'center', borderWidth: 1, borderColor: '#e2e8f0' },
+  bioMiniLabel: { fontSize: 10, fontWeight: '700', color: '#64748b' },
+  bioMiniDelta: { fontSize: 13, fontWeight: '800', marginTop: 2 },
+  bioBtn: { marginTop: 12, backgroundColor: '#0f172a', borderRadius: 12, paddingVertical: 11, alignItems: 'center' },
+  bioBtnText: { color: '#ffffff', fontSize: 12, fontWeight: '800' },
+
+  bioModalSafe: { flex: 1, backgroundColor: '#f8fafc' },
+  bioModalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14 },
+  bioModalTitle: { fontSize: 20, fontWeight: '800', color: '#0f172a' },
+  bioModalSub: { fontSize: 12, color: '#64748b', marginTop: 2 },
+  bioModalClose: { backgroundColor: '#e2e8f0', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10 },
+  bioModalCloseText: { fontSize: 12, fontWeight: '800', color: '#0f172a' },
+  bioFactorRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
+  bioFactorName: { fontSize: 13, fontWeight: '700', color: '#1e293b' },
+  bioFactorDetail: { fontSize: 11, color: '#64748b', marginTop: 2 },
+  bioFactorBadge: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10 },
+  bioFactorDelta: { fontSize: 12, fontWeight: '800' },
+  bioAiBtn: { backgroundColor: '#059669', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10 },
+  bioAiBtnText: { color: '#ffffff', fontSize: 12, fontWeight: '800' },
+  bioDisclaimer: { fontSize: 11, color: '#94a3b8', textAlign: 'center', marginTop: 6, lineHeight: 16 },
   scoreCard: { backgroundColor: '#ffffff', borderRadius: 18, padding: 20, alignItems: 'center', marginBottom: 14, borderWidth: 1, borderColor: '#e2e8f0' },
   badge: { width: 74, height: 74, borderRadius: 20, justifyContent: 'center', alignItems: 'center', marginBottom: 10 },
   badgeScore: { fontSize: 26, fontWeight: '800', color: '#fff' },
   badgeGrade: { fontSize: 9, fontWeight: '800', color: '#fff', letterSpacing: 0.5, marginTop: 1 },
   title: { fontSize: 18, fontWeight: '800', color: '#0f172a' },
   sub: { fontSize: 12, color: '#64748b', textAlign: 'center', marginTop: 4, lineHeight: 18 },
+
+  stepsHeroCard: { backgroundColor: '#0c1d31', borderRadius: 18, padding: 16, marginBottom: 14 },
+  stepsEyebrow: { fontSize: 10, fontWeight: '800', color: '#94a3b8', letterSpacing: 1 },
+  stepsBigVal: { fontSize: 30, fontWeight: '800', color: '#ffffff' },
+  stepsGoalUnit: { fontSize: 14, fontWeight: '700', color: '#94a3b8' },
+  syncPill: { backgroundColor: 'rgba(255, 255, 255, 0.12)', paddingHorizontal: 11, paddingVertical: 6, borderRadius: 20 },
+  syncPillText: { fontSize: 11, fontWeight: '800', color: '#fda4af' },
+  darkTrackBg: { height: 9, backgroundColor: 'rgba(255,255,255,0.12)', borderRadius: 5, overflow: 'hidden', marginTop: 12 },
+  darkTrackFill: { height: '100%', backgroundColor: '#38bdf8', borderRadius: 5 },
+  stepsMetaRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 },
+  stepsMetaText: { fontSize: 11, color: '#cbd5e1', fontWeight: '600' },
+  goalPresetRow: { flexDirection: 'row', gap: 4 },
+  goalChip: { backgroundColor: 'rgba(255,255,255,0.08)', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
+  goalChipActive: { backgroundColor: '#0284c7' },
+  goalChipText: { fontSize: 10, fontWeight: '700', color: '#94a3b8' },
+  goalChipTextActive: { color: '#ffffff' },
+  activityPillStrip: { flexDirection: 'row', alignItems: 'center', marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.1)' },
+  activityCell: { flex: 1, alignItems: 'center' },
+  activityDivider: { width: 1, height: 22, backgroundColor: 'rgba(255,255,255,0.12)' },
+  activityLabel: { fontSize: 9, fontWeight: '700', color: '#94a3b8', letterSpacing: 0.5 },
+  activityVal: { fontSize: 13, fontWeight: '800', color: '#ffffff', marginTop: 2 },
+  stepNoticeText: { fontSize: 11, color: '#6ee7b7', marginTop: 8, fontWeight: '600', textAlign: 'center' },
+
+  selectedStepSub: { fontSize: 12, color: '#64748b', marginTop: 2 },
+  goalsHitBadge: { backgroundColor: '#ecfdf5', color: '#059669', fontSize: 11, fontWeight: '800', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10 },
+  stepChartArea: { height: 140, position: 'relative', justifyContent: 'flex-end', marginTop: 12 },
+  stepGoalLine: { position: 'absolute', left: 0, right: 0, borderBottomWidth: 1, borderStyle: 'dashed', borderColor: '#10b981', zIndex: 1 },
+  stepGoalTag: { alignSelf: 'flex-end', fontSize: 9, fontWeight: '800', color: '#059669', backgroundColor: '#ecfdf5', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, marginBottom: 2 },
+  stepBarsRow: { flexDirection: 'row', alignItems: 'flex-end', height: 122, gap: 6, zIndex: 2 },
+  stepBarCol: { flex: 1, alignItems: 'center', height: '100%', justifyContent: 'flex-end' },
+  stepBarTopVal: { fontSize: 9, fontWeight: '700', color: '#64748b', marginBottom: 4 },
+  stepBarTrack: { width: '68%', maxWidth: 24, height: 84, backgroundColor: '#f1f5f9', borderRadius: 6, justifyContent: 'flex-end', overflow: 'hidden' },
+  stepBarFill: { width: '100%', backgroundColor: '#94a3b8', borderRadius: 6 },
+  stepBarDay: { fontSize: 10, fontWeight: '600', color: '#94a3b8', marginTop: 4 },
+
   card: { backgroundColor: '#fff', borderRadius: 14, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: '#e2e8f0' },
   cardHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   kpiTitle: { fontSize: 14, fontWeight: '700', color: '#1e293b' },
@@ -165,5 +1070,39 @@ const styles = StyleSheet.create({
   macroSplitRow: { flexDirection: 'row', justifyContent: 'space-around', marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#f1f5f9' },
   macroCol: { alignItems: 'center' },
   macroColVal: { fontSize: 16, fontWeight: '800', color: '#0f172a' },
-  macroColLabel: { fontSize: 11, color: '#64748b', marginTop: 2 }
+  macroColLabel: { fontSize: 11, color: '#64748b', marginTop: 2 },
+
+  deficitHeroCard: { backgroundColor: '#0f172a', borderRadius: 18, padding: 16, marginBottom: 14 },
+  deficitEyebrow: { fontSize: 10, fontWeight: '800', color: '#94a3b8', letterSpacing: 1 },
+  deficitBigVal: { fontSize: 32, fontWeight: '800', color: '#6ee7b7' },
+  deficitUnit: { fontSize: 13, fontWeight: '700', color: '#cbd5e1' },
+  windowSwitchRow: { flexDirection: 'row', gap: 4 },
+  windowChip: { backgroundColor: 'rgba(255,255,255,0.08)', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 },
+  windowChipActive: { backgroundColor: '#059669' },
+  windowChipText: { fontSize: 10, fontWeight: '800', color: '#94a3b8' },
+  windowChipTextActive: { color: '#ffffff' },
+  deficitKpiRow: { flexDirection: 'row', alignItems: 'center', marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.1)' },
+  deficitKpiCell: { flex: 1, alignItems: 'center' },
+  deficitKpiLabel: { fontSize: 9, fontWeight: '700', color: '#94a3b8', letterSpacing: 0.4 },
+  deficitKpiVal: { fontSize: 12, fontWeight: '800', color: '#ffffff', marginTop: 3 },
+  deficitSubBanner: { backgroundColor: 'rgba(255,255,255,0.06)', borderRadius: 10, paddingVertical: 7, paddingHorizontal: 10, marginTop: 12, alignItems: 'center' },
+  deficitSubText: { fontSize: 11, color: '#cbd5e1', fontWeight: '600' },
+  deficitCtaBtn: { marginTop: 12, backgroundColor: '#059669', borderRadius: 12, paddingVertical: 11, alignItems: 'center' },
+  deficitCtaText: { color: '#ffffff', fontSize: 12, fontWeight: '800' },
+
+  deficitChartBox: { height: 140, position: 'relative', justifyContent: 'center', marginTop: 12 },
+  deficitZeroLine: { position: 'absolute', left: 0, right: 0, top: '50%', height: 1, backgroundColor: '#cbd5e1', zIndex: 1 },
+  deficitBarsRow: { flexDirection: 'row', alignItems: 'center', height: 124, gap: 3, zIndex: 2 },
+  deficitBarCol: { flex: 1, height: '100%', alignItems: 'center', justifyContent: 'flex-end' },
+  deficitBarArea: { width: '100%', flex: 1, position: 'relative', alignItems: 'center', justifyContent: 'center' },
+  deficitBar: { position: 'absolute', width: '76%', maxWidth: 20, borderRadius: 4, opacity: 0.9 },
+  deficitBarPos: { backgroundColor: '#10b981' },
+  deficitBarNeg: { backgroundColor: '#ef4444' },
+  deficitEmptyDot: { width: 4, height: 4, borderRadius: 2, backgroundColor: '#cbd5e1' },
+  deficitLegendRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#f1f5f9' },
+  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  legendDot: { width: 8, height: 8, borderRadius: 4 },
+  legendText: { fontSize: 11, color: '#64748b', fontWeight: '600' },
+  deficitStatRight: { fontSize: 13, fontWeight: '800', color: '#0f172a' },
+  tdeeInput: { flex: 1, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, fontSize: 14, fontWeight: '700', color: '#0f172a' }
 });

@@ -13,10 +13,10 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.nutritrack.app"
+      "bundleIdentifier": "com.andrewansah.nutritrack"
     },
     "android": {
-      "package": "com.nutritrack.app",
+      "package": "com.andrewansah.nutritrack",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0c1d31"
@@ -26,7 +26,15 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-status-bar"
+      "expo-status-bar",
+      [
+        "@kingstinct/react-native-healthkit",
+        {
+          "NSHealthShareUsageDescription": "NutriTrack AI reads your steps, active calories burned, and weight from Apple Health to personalize your daily calorie budget and progress.",
+          "NSHealthUpdateUsageDescription": "NutriTrack AI writes your logged meals, macros, water intake, workouts, and weigh-ins to Apple Health.",
+          "background": false
+        }
+      ]
     ]
   }
 }
